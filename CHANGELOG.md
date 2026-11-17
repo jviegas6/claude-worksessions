@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.2] — 2026-11-17
+
+- **A new request starts working instead of waiting.** The opening prompt `claude-t3-sync`
+  gives a request's thread no longer ends "then wait for my instructions": when the goal is
+  clear enough to act on, Claude states it in one line and starts; otherwise it says what is
+  unclear and waits. The `CLAUDE.md` template suggests a spin-off in a `Next, if you want:`
+  line instead of offering it as a question.
+
 ## [3.1.1] — 2026-11-12
 
 - **`claude-new` opens a request in T3 again.** `claude-t3-sync --open` started the request's

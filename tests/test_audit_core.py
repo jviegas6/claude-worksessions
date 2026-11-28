@@ -137,8 +137,7 @@ def test_transcript_files_none(audit):
 
 @pytest.mark.parametrize("conf,want", [
     ({"CWS_CLAUDE_HOMES": "~/.claude-a  ~/b"}, [".claude-a", "b"]),
-    ({"CWS_PROFILES": "personal work"}, [".claude-personal", ".claude-work"]),   # a config from before 3.1
-    ({"CWS_CLAUDE_HOMES": "~/x", "CWS_PROFILES": "personal"}, ["x"]),             # the new setting wins
+    ({"CWS_PROFILES": "personal work"}, [".claude"]),          # gone in 4.0: ignored
     ({}, [".claude"]),
 ])
 def test_claude_homes(audit, home, conf, want):
@@ -164,14 +163,58 @@ def test_a_session_copied_into_another_home_counts_once(audit, home):
     assert files[0].startswith(os.path.realpath(str(home / ".claude-personal")))
 
 
-@pytest.mark.parametrize("conf,cmd,t3", [
-    ({"CWS_OPEN_CMD": "code {dir}"}, "code {dir}", False),
-    ({"CWS_OPEN": "t3"}, "claude-t3-sync --open {dir} --prompt {prompt}", True),   # before 3.1
-    ({"CWS_OPEN": "t3", "CWS_OPEN_CMD": ""}, "", False),                         # set empty: nothing
-    ({}, "", False),
+@pytest.mark.parametrize("conf,key,want", [
+    ({"CWS_OPEN_CMD": "code {dir}"}, "CWS_OPEN_CMD", "code {dir}"),
+    ({"CWS_OPEN": "t3"}, "CWS_OPEN_CMD", "claude-t3-sync --open {dir} --prompt {prompt}"),   # before 3.1
+    ({"CWS_APP": "t3"}, "CWS_PLACE_CMD", "claude-area --dir {dir} {project}"),
+    ({"CWS_APP": "Paseo"}, "CWS_RESUME_CMD", "claude-paseo --resume {session} --dir {dir}"),
+    ({"CWS_APP": "t3", "CWS_OPEN_CMD": ""}, "CWS_OPEN_CMD", ""),                  # set empty: nothing
+    ({"CWS_APP": "nope"}, "CWS_OPEN_CMD", ""),
+    ({}, "CWS_PLACE_CMD", ""),
 ])
-def test_open_cmd(audit, conf, cmd, t3):
-    assert audit.open_cmd(conf) == cmd and audit.opens_in_t3(conf) is t3
+def test_app_cmd(audit, conf, key, want):
+    assert audit.app_cmd(key, conf) == want
+
+
+def test_fill_quotes_each_value_as_one_argument(audit):
+    assert audit.fill("x {dir} {title}", dir="/a b", title="it's") == "x '/a b' 'it'\"'\"'s'"
+    assert audit.fill("{none}", none=None) == "''"
+
+
+def test_run_template(audit, tmp_path):
+    out = tmp_path / "o"
+    assert audit.run_template("printf %s {v} > " + str(out), v="a b") == 0 and out.read_text() == "a b"
+    assert audit.run_template("  ") == 0 and audit.run_template("exit 4") == 4
+
+
+def test_llm_uses_the_configured_command_or_the_model(audit, tmp_path):
+    assert audit.llm("hello", conf={"CWS_LLM_CMD": "tr a-z A-Z"}) == "HELLO"
+    with pytest.raises(audit.subprocess.SubprocessError, match="boom"):
+        audit.llm("x", conf={"CWS_LLM_CMD": "sh -c 'echo boom >&2; exit 1'"})
+    calls = []
+    real = audit.subprocess.run
+    audit.subprocess.run = lambda cmd, **kw: calls.append(cmd) or real(["true"], **kw)
+    try:
+        audit.llm("x", model="sonnet", conf={})
+    finally:
+        audit.subprocess.run = real
+    assert calls[0] == ["claude", "-p", "--model", "sonnet", "--no-session-persistence"]
+
+
+def test_thread_title(audit):
+    assert audit.thread_title({"ticket": "BS-1", "name": "Ben"}) == "BS-1 · Ben"
+    assert audit.thread_title({"ticket": "Other", "name": "Ben"}) == "Ben"
+
+
+def test_kickoff_names_the_project(audit, home):
+    cfg = home / "work_sessions" / "_config"
+    cfg.mkdir(parents=True)
+    (cfg / "projects.json").write_text(json.dumps({"projects": [{"slug": "c", "title": "Contact360"}]}))
+    d = home / "work_sessions" / "r"
+    write_json(d / ".session.json", {"ticket": "BS-1", "project": "c", "goal": "g", "done_when": " sent "})
+    text = audit.kickoff_prompt(str(d))
+    assert "Ticket: BS-1 · Project: Contact360" in text and "Goal: g" in text and "Done when: sent" in text
+    assert "Goal: x" in audit.kickoff_prompt(str(home / "work_sessions" / "2026_x"))
 
 
 def test_resume_config_dir(audit, home):
@@ -198,14 +241,14 @@ def test_session_meta_variants(audit, home):
                                      "session_types": {"sid": "permissions"}, "audit": False})
     m = audit.session_meta(str(d))
     assert m == {"found": True, "ticket": "DATA-1", "task_type": "tooling",
-                 "session_types": {"sid": "permissions"}, "audit": False}
+                 "session_types": {"sid": "permissions"}, "audit": False, "project": ""}
     assert audit.session_meta(str(d)) is m  # cached
 
     bad = home / "work_sessions" / "bad"
     bad.mkdir()
     (bad / ".session.json").write_text("{not json")
     assert audit.session_meta(str(bad)) == {"found": False, "ticket": "", "task_type": "",
-                                            "session_types": {}, "audit": True}
+                                            "session_types": {}, "audit": True, "project": ""}
     assert audit.session_meta(str(home / "nofolder"))["audit"] is True
 
 

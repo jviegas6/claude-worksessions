@@ -310,7 +310,7 @@ fi
 export CWS_CONFIG="$CONFIG"
 source "$REPO/shell/worksessions.zsh" || { print -u2 "install.sh: could not load $REPO/shell/worksessions.zsh"; exit 1; }
 unalias -m 'claude-*' 2>/dev/null || true
-# The Claude config dirs (worksessions.zsh resolved CWS_CLAUDE_HOMES, or the older CWS_PROFILES)
+# The Claude config dirs (worksessions.zsh resolved CWS_CLAUDE_HOMES)
 typeset -a HOMES=("${(@)${=CWS_CLAUDE_HOMES}/#\~/$HOME}")
 : ${CWS_ORG:=} ${CWS_USER_ROLE:=} ${CWS_TIMEZONE:=UTC} ${CWS_TIMEZONE_WINDOWS:=UTC} ${CWS_JIRA_CLOUD_ID:=}
 export HOME CWS_WORK_ROOT="$CLAUDE_WORK_ROOT" CWS_ORG CWS_USER_ROLE CWS_TIMEZONE CWS_TIMEZONE_WINDOWS \
@@ -464,7 +464,13 @@ for name in context review-rules; do
 done
 # The standing context is inlined, not imported: an @import in a parent CLAUDE.md is
 # not expanded for sessions running in sub-folders, which is where every session runs.
-CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/CLAUDE.md"
+# The app's own rules (thread states in T3, workspaces in Paseo): _config/app.md if you wrote one,
+# else the CWS_APP preset's, else none.
+local app_rules="" app_name="${${CWS_APP:-${CWS_OPEN:-}}:l}"
+if [[ -f "$CWS_WORK_ROOT/_config/app.md" ]]; then app_rules="$(<"$CWS_WORK_ROOT/_config/app.md")"$'\n\n'
+elif [[ -n "$app_name" && -f "$REPO/config/apps/$app_name.md" ]]; then app_rules="$(<"$REPO/config/apps/$app_name.md")"$'\n\n'
+fi
+APP_RULES="$app_rules" CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/CLAUDE.md"
 
 # --- 4. Claude config dirs ----------------------------------------------------------------
 # Each dir in CWS_CLAUDE_HOMES keeps its transcripts long; hooks older releases added come out.
@@ -564,7 +570,7 @@ done
 # --- 5. commands -----------------------------------------------------------------
 step "Commands"
 local b
-for b in claude-audit claude-search claude-sessions claude-md-email claude-retro claude-t3-sync claude-area; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
+for b in claude-audit claude-search claude-sessions claude-md-email claude-retro claude-project claude-t3-sync claude-area claude-paseo; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
 # Removed commands (claude-plan in 3.0.0, claude-vscode in 3.1.0, the rest in 3.2.0): drop a link
 # that still points here
 for b in claude-plan claude-vscode claude-delete claude-hook-notfound claude-hook-vague claude-guard; do
@@ -650,6 +656,8 @@ fi
 
 step "Done"
 (( UPDATE )) || version_notice
+[[ -f "$CWS_WORK_ROOT/_config/projects.json" ]] ||
+  say "No project list yet: claude-project init shows a first one from your config; --apply writes it"
 # Linux usually starts bash; the commands live in ~/.zshrc, so zsh must be the login shell
 if [[ "${SHELL:t}" != zsh ]]; then
   warn "your login shell is ${SHELL:-unknown} — make it zsh so the commands load: chsh -s $(command -v zsh)"

@@ -77,35 +77,156 @@ CONFIG = load_config()
 
 def claude_homes(conf):
     """The Claude config dirs whose transcripts are read: CWS_CLAUDE_HOMES (space-separated),
-    else ~/.claude-<name> for each name in the older CWS_PROFILES, else ~/.claude."""
+    else ~/.claude."""
     homes = (conf.get("CWS_CLAUDE_HOMES") or "").split()
-    if homes:
-        return [os.path.expanduser(h) for h in homes]
-    names = (conf.get("CWS_PROFILES") or "").split()
-    if names:
-        return [os.path.join(HOME, ".claude-" + n) for n in names]
-    return [os.path.join(HOME, ".claude")]
+    return [os.path.expanduser(h) for h in homes] or [os.path.join(HOME, ".claude")]
 
 
 CLAUDE_HOMES = claude_homes(CONFIG)
 CONFIG_DIRS = CLAUDE_HOMES   # the name the other tools use
 
-# How claude-new opens a request (CWS_OPEN_CMD) and what it runs first (CWS_AFTER_NEW_CMD).
-# A config from before 3.1 has neither: CWS_OPEN="t3" means T3's command, and claude-area
-# placed every request, so those are the defaults when the line is missing altogether.
-T3_OPEN_CMD = "claude-t3-sync --open {dir} --prompt {prompt}"
-T3_AFTER_NEW_CMD = "claude-area --dir {dir} --pick {project} --type {type}"
+# ------------------------------------------------------------------ the app a request opens in
+# The commands know no app. Three templates connect them to one, each filled in with
+# shell-quoted {placeholders}:
+#   CWS_OPEN_CMD    open a new request folder          {dir} {title} {prompt} {project}
+#   CWS_PLACE_CMD   put it under its project's heading {dir} {project} {title}
+#   CWS_RESUME_CMD  open a past session                {session} {dir}
+# CWS_APP names a preset that fills in whichever template isn't set (CWS_OPEN="t3", from before
+# 3.1, is the t3 preset). An empty template does nothing; no app at all prints the folder and
+# resumes in the terminal.
+APP_PRESETS = {
+    "t3": {"CWS_OPEN_CMD": "claude-t3-sync --open {dir} --prompt {prompt}",
+           "CWS_PLACE_CMD": "claude-area --dir {dir} {project}",
+           "CWS_RESUME_CMD": "claude-t3-sync --thread {session} --fallback {dir}"},
+    "paseo": {"CWS_OPEN_CMD": "claude-paseo --open {dir} --prompt {prompt}",
+              "CWS_PLACE_CMD": "claude-paseo --place {dir}",
+              "CWS_RESUME_CMD": "claude-paseo --resume {session} --dir {dir}"},
+}
 
 
-def open_cmd(conf=None):
+def app(conf=None):
     conf = CONFIG if conf is None else conf
-    if "CWS_OPEN_CMD" in conf:
-        return conf["CWS_OPEN_CMD"]
-    return T3_OPEN_CMD if conf.get("CWS_OPEN") == "t3" else ""
+    return (conf.get("CWS_APP") or conf.get("CWS_OPEN") or "").strip().lower()
 
 
-def opens_in_t3(conf=None):
-    return "claude-t3-sync" in open_cmd(conf)
+def app_cmd(key, conf=None):
+    """The template for KEY (CWS_OPEN_CMD, CWS_PLACE_CMD, CWS_RESUME_CMD): the config's, else the
+    app preset's, else ""."""
+    conf = CONFIG if conf is None else conf
+    if key in conf:
+        return conf[key]
+    return APP_PRESETS.get(app(conf), {}).get(key, "")
+
+
+def fill(template, **values):
+    """TEMPLATE with each {name} replaced by its value, shell-quoted: one argument each."""
+    import shlex
+    out = template
+    for k, v in values.items():
+        out = out.replace("{" + k + "}", shlex.quote(str(v if v is not None else "")))
+    return out
+
+
+def run_template(template, **values):
+    """Run a filled-in template through the shell. Returns its exit status (0 for no template)."""
+    if not template.strip():
+        return 0
+    return subprocess.call(["/bin/sh", "-c", fill(template, **values)], stdin=subprocess.DEVNULL)
+
+
+# ------------------------------------------------------------------ the model command
+# Anything that asks a model goes through CWS_LLM_CMD: the prompt on stdin, the answer on
+# stdout. Any provider's CLI fits (e.g. `codex exec -`). Unset, it is Claude Code in print mode
+# with the model the caller asks for (haiku by default), saving no session.
+DEFAULT_LLM_CMD = "claude -p --model {model} --no-session-persistence"
+
+
+def llm(prompt, timeout=120, model="haiku", conf=None):
+    """The model's answer to PROMPT. Raises OSError or subprocess.SubprocessError on failure.
+    MODEL only applies to the default command: a configured CWS_LLM_CMD names its own."""
+    import shlex
+    import tempfile
+    conf = CONFIG if conf is None else conf
+    cmd = shlex.split(conf.get("CWS_LLM_CMD") or DEFAULT_LLM_CMD.format(model=model))
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
+                       cwd=tempfile.gettempdir())
+    if r.returncode:
+        raise subprocess.SubprocessError((r.stderr or r.stdout or "exit {}".format(r.returncode)).strip()[:300])
+    return r.stdout
+
+
+# ------------------------------------------------------------------ projects
+# A request belongs to one project, from the list in _config/projects.json (claude-project
+# changes it; everything else only reads it):
+#   {"version": 1, "fallback": "unsorted",
+#    "projects": [{"slug": "contact360", "title": "Contact360", "aliases": [], "active": true,
+#                  "section": ""}, ...]}
+# An alias is an old value that still means the project: a merged project's slug, or
+# "ad-hoc/<type>" for a request placed under ad-hoc and a request type before 4.0.
+# "section" (Projects | Issues | Support & requests) puts its work in that part of the weekly
+# report; empty means the report decides from the ticket.
+
+def projects_path(root=None):
+    return os.path.join(root or DEFAULT_ROOT, "_config", "projects.json")
+
+
+def load_projects(root=None):
+    """The project list: {"fallback": slug, "projects": [...]}, empty when there is none."""
+    try:
+        with open(projects_path(root), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {"version": 1, "fallback": "", "projects": []}
+    if not isinstance(d, dict) or not isinstance(d.get("projects"), list):
+        return {"version": 1, "fallback": "", "projects": []}
+    d.setdefault("fallback", "")
+    return d
+
+
+def project_index(reg=None):
+    """Every name a project answers to (slug, aliases), lower-cased, mapped to its entry."""
+    reg = load_projects() if reg is None else reg
+    out = {}
+    # retired ones first, so a merged project's slug resolves to where it was merged into
+    for p in sorted(reg["projects"], key=lambda p: bool(p.get("active", True))):
+        for name in [p.get("slug")] + list(p.get("aliases") or []):
+            if name:
+                out[name.lower()] = p
+    return out
+
+
+def project_of(meta, reg=None):
+    """The project entry a request's .session.json points at, or None: its "project", resolved
+    through aliases; an old ad-hoc request through "ad-hoc/<request type>"."""
+    if not isinstance(meta, dict) or not meta.get("project"):
+        return None
+    index = project_index(reg)
+    value = str(meta["project"]).lower()
+    if value == "ad-hoc":
+        return index.get("ad-hoc/" + str(meta.get("front") or "").lower())
+    return index.get(value)
+
+
+def kickoff_prompt(path, d=None):
+    """The first message of a new request's session, from its .session.json: what it is, and to
+    act on it when it's clear."""
+    if d is None:
+        try:
+            with open(os.path.join(path, ".session.json"), encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            d = {}
+    p = project_of(d)
+    head = " · ".join(x for x in ("Ticket: " + (d.get("ticket") or "?"),
+                                  "Project: " + p["title"] if p else "",
+                                  "Type: " + d["task_type"] if d.get("task_type") else "") if x)
+    lines = ["New request opened by claude-new.", head,
+             "Goal: " + (d.get("goal") or d.get("name") or os.path.basename(path).split("_", 1)[-1])]
+    if (d.get("done_when") or "").strip():
+        lines.append("Done when: " + d["done_when"].strip())
+    lines.append("Read .session.json. If the goal is clear enough to act on, state it in one line and "
+                 "start. Otherwise reply in one line with what is unclear and wait.")
+    return "\n".join(lines)
 
 
 def home_of(transcript):
@@ -183,21 +304,17 @@ _meta_cache = {}
 
 
 def thread_title(d):
-    """A request's T3 thread title from its .session.json, or "" if it isn't placed. A project's
-    threads start with the type; under ad-hoc the heading already says it."""
-    if not d.get("project"):
-        return ""
+    """A request's thread title from its .session.json: "TICKET · name", or the name alone."""
     ticket = (d.get("ticket") or "").strip()
     parts = [ticket if re.match(r"^[A-Z][A-Z0-9]+-\d+$", ticket) else "", (d.get("name") or "").strip()[:60]]
-    text = " · ".join(p for p in parts if p)
-    return text if d["project"] == "ad-hoc" else "[{}] {}".format(d.get("front") or "?", text)
+    return " · ".join(p for p in parts if p)
 
 
 def session_meta(cwd):
     """Jira ticket and task type recorded by `claude-new` in the session folder; `found` says
     whether it has a .session.json at all. A `profile` key in older files is ignored."""
     if not cwd:
-        return {"found": False, "ticket": "", "task_type": "", "session_types": {}, "audit": True}
+        return {"found": False, "ticket": "", "task_type": "", "session_types": {}, "audit": True, "project": ""}
     if cwd not in _meta_cache:
         found = {}
         meta = os.path.join(cwd, ".session.json")
@@ -213,6 +330,8 @@ def session_meta(cwd):
                             # the folder's default, then per-session overrides by id
                             "task_type": (found.get("task_type") or "").strip(),
                             "session_types": found.get("session_types") or {},
+                            # its project's slug, resolved through aliases ("" for none)
+                            "project": (project_of(found) or {}).get("slug", ""),
                             # `claude-new -n` sessions stay out of the audit and the review.
                             "audit": found.get("audit") is not False}
     return _meta_cache[cwd]
@@ -576,7 +695,7 @@ def session_as_event(row):
         "_start": row["_start"], "_end": row["_end"],
         "_worked_s": row["_worked_s"], "_key": row["session_id"],
         "_stamps": row["_stamps"], "_folder": row["_folder"], "_text": row["_text"],
-        "_ticket": row["ticket"], "_task_type": row["task_type"],
+        "_ticket": row["ticket"], "_task_type": row["task_type"], "_project": row["project"],
         "_opening": row["_opening"], "_lines": row["_lines"],
     }
 
@@ -657,6 +776,7 @@ def build_row(session, busy_cap, read_cap, slot):
         # hold sessions that went different ways
         "task_type": (meta_for(info["cwd"], sid)["session_types"].get(sid)
                       or meta_for(info["cwd"], sid)["task_type"]),
+        "project": meta_for(info["cwd"], sid)["project"],
         "title": title,
         "folder": info["cwd"],
         "git_branch": info["branch"],
@@ -681,7 +801,7 @@ def build_row(session, busy_cap, read_cap, slot):
 
 COLUMNS = [
     "date", "weekday", "start", "end", "worked_h", "worked_exact", "elapsed", "ticket",
-    "task_type", "title",
+    "task_type", "project", "title",
     "folder", "git_branch", "turns", "cost_usd", "lines_added", "lines_removed",
     "models", "last_prompt", "session_id", "cli_version",
 ]
@@ -1605,7 +1725,7 @@ def apply_decisions(path, ledger_path):
 ACTIVITY_DIR = os.path.join(DEFAULT_OUT_DIR, "activity")
 
 ACTIVITY_COLUMNS = [
-    "date", "weekday", "start", "end", "source", "task", "ticket", "task_type", "title", "subject",
+    "date", "weekday", "start", "end", "source", "task", "ticket", "task_type", "project", "title", "subject",
     "duration", "duration_exact", "worked", "scheduled", "counterparties", "detail", "cost_usd",
     "event_id", "subject_id", "session_id", "row_id",
 ]
@@ -1844,6 +1964,7 @@ def activity_view(items, ledger, idf, args, read_cap, buckets):
             "end": end.strftime("%Y-%m-%d %H:%M") if end else "",
             "source": it["source"], "task": task, "ticket": ticket,
             "task_type": (it.get("_task_type") or best_type.get(it.get("subject_id"), "")),
+            "project": it.get("_project") or "",
             "title": it["title"],
             "subject": it["subject"], "duration": duration.get(id(it), ""),
             "duration_exact": round(exact[id(it)] / 3600.0, 4) if id(it) in exact else "",
@@ -2207,7 +2328,7 @@ REPORT_SECTIONS = ["Projects", "Issues", "Support & requests"]
 # unless it carries a real ticket, which makes it a Project.
 ISSUE_TYPES = frozenset({"job errors", "data quality", "security"})
 PROJECT_TYPES = frozenset({"new features", "documentation"})
-REPORT_COLUMNS = ["section", "subject", "tickets", "jira", "status", "days", "hours_exact",
+REPORT_COLUMNS = ["section", "subject", "project", "tickets", "jira", "status", "days", "hours_exact",
                   "sessions", "meetings", "emails", "chats", "task_types", "counterparties",
                   "folders"]
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -2220,6 +2341,16 @@ def report_window(day):
         sys.exit("claude-audit: CWS_REPORT_DAY must be a weekday name, not {!r}".format(REPORT_DAY))
     send = day - dt.timedelta(days=(day.weekday() - WEEKDAYS.index(REPORT_DAY)) % 7)
     return send - dt.timedelta(days=7), send - dt.timedelta(days=1)
+
+
+def session_json(folder):
+    """A request folder's .session.json, or {}."""
+    try:
+        with open(os.path.join(folder, ".session.json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def request_folder(it):
@@ -2265,6 +2396,7 @@ def report_view(acts, ledger, first, last, args, read_cap):
             groups[r["subject_id"]].append(r)
 
     rows, rituals, minor = [], 0, 0
+    registry = load_projects()
     for group in groups.values():
         items = [r["_item"] for r in group]
         seconds = subject_seconds(items, 0, read_cap)
@@ -2284,18 +2416,22 @@ def report_view(acts, ledger, first, last, args, read_cap):
             if r["task_type"]:
                 types[r["task_type"]] += r["_item"].get("_worked_s") or 1.0
         type_list = sorted(types, key=types.get, reverse=True)
-        if ISSUE_TYPES & set(type_list):
-            section = "Issues"
-        elif tickets or PROJECT_TYPES & set(type_list):
-            section = "Projects"
-        else:
-            section = "Support & requests"
-        # The state of the request most recently worked on speaks for the subject.
+        # The request most recently worked on speaks for the subject.
         folders = []
         for it in sorted(items, key=lambda it: it["_start"], reverse=True):
             folder = request_folder(it)
             if folder and folder not in folders:
                 folders.append(folder)
+        # Its project's section wins; else the task types (requests from before 4.0), else the ticket.
+        project = project_of(session_json(folders[0]), registry) if folders else None
+        if project and project.get("section") in REPORT_SECTIONS:
+            section = project["section"]
+        elif ISSUE_TYPES & set(type_list):
+            section = "Issues"
+        elif tickets or PROJECT_TYPES & set(type_list):
+            section = "Projects"
+        else:
+            section = "Support & requests"
         jira_text = ", ".join("{} {}".format(t, jira[t]["status"]) for t in tickets if t in jira)
         status = "Jira: " + jira_text if jira_text else ""
         count = lambda src: sum(1 for r in group if r["source"] == src)
@@ -2311,6 +2447,7 @@ def report_view(acts, ledger, first, last, args, read_cap):
             "hours_exact": hms(seconds), "_seconds": seconds,
             "sessions": count("claude"), "meetings": count("meeting"), "emails": count("email"),
             "chats": count("chat"), "task_types": ", ".join(type_list),
+            "project": project["title"] if project else "",
             "counterparties": "; ".join(people[:6]), "folders": "; ".join(folders),
         })
     rows.sort(key=lambda r: (REPORT_SECTIONS.index(r["section"]), -r["_seconds"]))

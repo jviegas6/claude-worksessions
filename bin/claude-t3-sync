@@ -316,19 +316,7 @@ def model_selection():
 
 def kickoff_prompt(path):
     """The first message of a request's thread, from its .session.json."""
-    d = meta(path)
-    head = " · ".join(p for p in ("Ticket: " + (d.get("ticket") or "?"),
-                                  "Type: " + d["task_type"] if d.get("task_type") else "",
-                                  "Project: " + d["project"] if d.get("project") else "",
-                                  "Request type: " + d["front"] if d.get("front") else "") if p)
-    lines = ["New request opened by claude-new.", head,
-             "Goal: " + (d.get("goal") or d.get("name") or os.path.basename(path).split("_", 1)[-1])]
-    if (d.get("done_when") or "").strip():
-        lines.append("Done when: " + d["done_when"].strip())
-    lines.append("Read .session.json. If the goal is clear enough to act "
-                 "on, state it in one line and start. Otherwise reply in one line with what is unclear "
-                 "and wait.")
-    return "\n".join(lines)
+    return CA.kickoff_prompt(path, meta(path))
 
 
 def open_in_t3(path, prompt=None, kickoff=False):

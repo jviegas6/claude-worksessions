@@ -29,11 +29,11 @@ def make_session(root, day, name, task_type):
 
 def run_new(root, args, **env):
     """claude-new with its own HOME, returning the finished process (it may fail). Nothing opens it
-    unless the test sets CWS_OPEN_CMD, and claude-area doesn't run unless it sets CWS_AFTER_NEW_CMD
+    unless the test sets CWS_OPEN_CMD, and the app isn't told about the project unless it sets CWS_PLACE_CMD
     (None removes a variable, for the defaults a config without the line gets)."""
     e = dict(os.environ, CLAUDE_WORK_ROOT=str(root), CWS_CONFIG=os.devnull, ZDOTDIR=str(root),
              HOME=str(root))
-    e.setdefault("CWS_AFTER_NEW_CMD", "")
+    e.setdefault("CWS_PLACE_CMD", "")
     for k in ("CWS_OPEN", "CWS_OPEN_CMD", "CWS_PROFILES"):
         e.pop(k, None)
     e.update(env)
@@ -141,8 +141,8 @@ def test_claude_homes_default_and_backward_compat(tmp_path):
         src = 'source "{}/shell/worksessions.zsh"\nprint -r -- "$CWS_CLAUDE_HOMES"'.format(REPO)
         return subprocess.run(["zsh", "-fc", src], env=e, capture_output=True, text=True).stdout.strip()
     assert homes() == str(tmp_path / ".claude")
-    assert homes(CWS_PROFILES="personal work") == "{0}/.claude-personal {0}/.claude-work".format(tmp_path)
-    assert homes(CWS_CLAUDE_HOMES="~/a ~/b", CWS_PROFILES="x") == "~/a ~/b"
+    assert homes(CWS_PROFILES="personal work") == str(tmp_path / ".claude")     # gone in 4.0
+    assert homes(CWS_CLAUDE_HOMES="~/a ~/b") == "~/a ~/b"
 
 
 def test_claude_new_no_longer_sets_the_config_dir(tmp_path):
@@ -175,7 +175,7 @@ def test_install_prints_no_stray_assignments(tmp_path):
     # zsh prints `name=value` when `local` re-declares a set variable; none may leak out.
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal work"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal ~/.claude-work"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -339,7 +339,7 @@ def run_new_tty(root, args, typed, env=None):
     (stub / "claude").chmod(0o755)
     e = {k: v for k, v in os.environ.items() if k not in ("CWS_OPEN", "CWS_OPEN_CMD", "CWS_PROFILES")}
     e.update(CLAUDE_WORK_ROOT=str(root), CWS_CONFIG=os.devnull, ZDOTDIR=str(root), HOME=str(root),
-             CWS_AFTER_NEW_CMD="", PATH=str(stub) + os.pathsep + os.environ["PATH"], **(env or {}))
+             CWS_PLACE_CMD="", PATH=str(stub) + os.pathsep + os.environ["PATH"], **(env or {}))
     src = 'source "{}/shell/worksessions.zsh"\nclaude-new {}'.format(REPO, args)
     try:
         r = subprocess.run(["zsh", "-fc", src], env=e, stdin=slave, capture_output=True, text=True, timeout=20)
@@ -428,7 +428,7 @@ def test_install_keeps_transcripts(tmp_path, settings, expected):
 def test_install_writes_retention_keeping_other_settings(tmp_path):
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal"\nCWS_INSTALL_YAZI="0"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -473,7 +473,7 @@ GONE = ("claude-plan", "claude-vscode", "claude-delete", "claude-hook-notfound",
 def test_install_removes_the_old_hooks_and_installs_no_plugin(tmp_path):
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal work"\nCWS_INSTALL_YAZI="0"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal ~/.claude-work"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -629,13 +629,13 @@ def test_recent_folder_age_counts_calendar_days(tmp_path):
 
 
 def area_stubs(tmp_path):
-    """claude-area and claude-t3-sync stubs that log, in order, to calls.log: the name, then each
+    """claude-project, claude-t3-sync and claude-paseo stubs that log, in order, to calls.log: the name, then each
     argument in brackets, so one word holding a space ("[--type data]") shows apart from two."""
     (tmp_path / ".claude-personal").mkdir()
     stub = tmp_path / "bin"
     stub.mkdir()
     log = tmp_path / "calls.log"
-    for name in ("claude-area", "claude-t3-sync"):
+    for name in ("claude-project", "claude-t3-sync", "claude-paseo"):
         p = stub / name
         p.write_text('#!/bin/sh\n{{ printf %s "{}"; for a in "$@"; do printf " [%s]" "$a"; done; echo; }} >> "{}"\n'
                      .format(name, log))
@@ -643,43 +643,43 @@ def area_stubs(tmp_path):
     return "{}:{}".format(stub, os.environ["PATH"]), log
 
 
-def test_claude_new_picks_the_area_before_t3_sees_the_folder(tmp_path):
-    # a config from before 3.1: no CWS_AFTER_NEW_CMD line, so claude-area runs when installed
+def test_claude_new_picks_the_project_before_the_app_opens_it(tmp_path):
     path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -g goal "x"', PATH=path, CWS_OPEN="t3",
-                CWS_AFTER_NEW_CMD=None)
+    r = run_new(tmp_path, '-n --new -t Other -g goal "x"', PATH=path, CWS_OPEN="t3")
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
-    assert lines[0].startswith("claude-area [--dir] ") and lines[0].endswith(" [--pick] [] [--type] []")
+    assert lines[0].startswith("claude-project [pick] [--dir] ") and "--project" not in lines[0]
     assert lines[1].startswith("claude-t3-sync [--open] ")
 
 
-def test_claude_new_project_and_type_flags_pass_through(tmp_path):
+def test_claude_new_project_flag_passes_through(tmp_path):
     path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -g goal -A contact360 -F data "x"', PATH=path,
-                CWS_OPEN="t3", CWS_AFTER_NEW_CMD=None)
+    r = run_new(tmp_path, '-n --new -t Other -A contact360 "x"', PATH=path, CWS_APP="paseo")
     assert r.returncode == 0, r.stderr
-    assert log.read_text().splitlines()[0].endswith(" [--pick] [contact360] [--type] [data]")
+    lines = log.read_text().splitlines()
+    assert lines[0].endswith(" [--project] [contact360]") and lines[1].startswith("claude-paseo [--open] ")
 
 
-def test_after_new_cmd_is_filled_in_with_separate_arguments(tmp_path):
-    path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -A "big project" -F data "x y"', PATH=path,
-                CWS_AFTER_NEW_CMD="claude-area {project} --type {type} --title {title}")
+def test_claude_new_front_is_gone(tmp_path):
+    r = run_new(tmp_path, '-t Other -F data "x"')
+    assert r.returncode == 1 and "-F is gone" in r.stderr
+
+
+def test_the_project_reaches_the_open_cmd(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "claude-project").write_text(
+        '#!/usr/bin/python3\nimport json, sys\np = sys.argv[3] + "/.session.json"\n'
+        'm = json.load(open(p)); m["project"] = "contact360"; json.dump(m, open(p, "w"))\n')
+    (stub / "claude-project").chmod(0o755)
+    r = run_new(tmp_path, '-n --new -t Other "x"', PATH="{}:{}".format(stub, os.environ["PATH"]),
+                CWS_OPEN_CMD="echo OPEN {project}")
     assert r.returncode == 0, r.stderr
-    assert log.read_text().splitlines() == ["claude-area [big project] [--type] [data] [--title] [x y]"]
+    assert r.stdout.splitlines()[-1] == "OPEN contact360"
 
 
-def test_empty_after_new_cmd_runs_nothing(tmp_path):
-    path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling "x"', PATH=path, CWS_AFTER_NEW_CMD="", CWS_OPEN="t3")
+def test_no_claude_project_means_no_project(tmp_path):
+    r = run_new(tmp_path, '-n --new -t Other "x"', CWS_OPEN_CMD="echo OPEN [{project}]",
+                PATH="/usr/bin:/bin")
     assert r.returncode == 0, r.stderr
-    assert [ln.split()[0] for ln in log.read_text().splitlines()] == ["claude-t3-sync"]
-
-
-def test_a_failing_after_new_cmd_doesnt_stop_the_open(tmp_path):
-    r = run_new(tmp_path, '-n --new -t Other -T tooling "x"', CWS_AFTER_NEW_CMD="false",
-                CWS_OPEN_CMD="echo OPENED")
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines()[-1] == "OPENED"
-
+    assert r.stdout.splitlines()[-1] == "OPEN []"

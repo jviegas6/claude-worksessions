@@ -34,13 +34,9 @@ fi
 
 export CWS_CONFIG="${CWS_CONFIG:-$HOME/.config/claude-worksessions/config.env}"
 export CLAUDE_WORK_ROOT="${CWS_WORK_ROOT:-${CLAUDE_WORK_ROOT:-$HOME/work_sessions}}"
-# The Claude config dirs whose transcripts are searched: CWS_CLAUDE_HOMES, else ~/.claude-<name>
-# for each name in the older CWS_PROFILES, else ~/.claude. The app that runs Claude (T3, an IDE)
-# picks which one a session uses; this list is only where to look.
-if [[ -z "${CWS_CLAUDE_HOMES:-}" ]]; then
-  if [[ -n "${CWS_PROFILES:-}" ]]; then CWS_CLAUDE_HOMES="${(j: :)${(@)${=CWS_PROFILES}/#/$HOME/.claude-}}"
-  else CWS_CLAUDE_HOMES="$HOME/.claude"; fi
-fi
+# The Claude config dirs whose transcripts are searched: CWS_CLAUDE_HOMES, else ~/.claude. The app
+# that runs Claude (T3, Paseo, an IDE) picks which one a session uses; this list is only where to look.
+: ${CWS_CLAUDE_HOMES:="$HOME/.claude"}
 : ${CWS_TICKET_EXAMPLE:="PROJ-123"}
 
 # claude-resume [--] [claude args...]: Claude Code, resuming by default. Everything goes to
@@ -91,31 +87,25 @@ print("\n".join(out))
 PYEOF
 }
 
-# How a request is opened, and what runs just before: two command templates in config.env.
-#   CWS_OPEN_CMD       opens the folder (T3, an editor, a terminal...); empty = print its path
-#   CWS_AFTER_NEW_CMD  runs once the folder exists, before it is opened (T3's sidebar grouping)
-# Placeholders {dir} {title} {prompt} {project} {type} are replaced by shell-quoted values, so
-# each one stays one argument however many spaces or quotes it holds. A config from before 3.1
-# has neither line: CWS_OPEN="t3" then means T3's command, and claude-area, when installed,
-# placed every request, so those are what a missing line means.
+# How a request is opened: CWS_OPEN_CMD in config.env, else the CWS_APP preset (CWS_OPEN in a
+# config from before 3.1 names it too). Empty = print the folder's path.
+# Placeholders {dir} {title} {prompt} {project} are replaced by shell-quoted values, so each one
+# stays one argument however many spaces or quotes it holds. claude-audit's APP_PRESETS has the
+# same presets, for the commands that aren't shell.
 _cws_open_cmd() {
-  if (( ${+CWS_OPEN_CMD} )); then print -r -- "$CWS_OPEN_CMD"
-  elif [[ "${CWS_OPEN:-}" == t3 ]]; then print -r -- 'claude-t3-sync --open {dir} --prompt {prompt}'
-  fi
+  if (( ${+CWS_OPEN_CMD} )); then print -r -- "$CWS_OPEN_CMD"; return; fi
+  case "${${CWS_APP:-${CWS_OPEN:-}}:l}" in
+    t3)    print -r -- 'claude-t3-sync --open {dir} --prompt {prompt}' ;;
+    paseo) print -r -- 'claude-paseo --open {dir} --prompt {prompt}' ;;
+  esac
 }
-_cws_after_new_cmd() {
-  if (( ${+CWS_AFTER_NEW_CMD} )); then print -r -- "$CWS_AFTER_NEW_CMD"
-  elif command -v claude-area >/dev/null 2>&1; then print -r -- 'claude-area --dir {dir} --pick {project} --type {type}'
-  fi
-}
-# _cws_run_template TEMPLATE DIR TITLE PROMPT PROJECT TYPE: fill it in and run it
+# _cws_run_template TEMPLATE DIR TITLE PROMPT PROJECT: fill it in and run it
 _cws_run_template() {
   local cmd="$1"
   cmd="${cmd//\{dir\}/${(q)2}}"
   cmd="${cmd//\{title\}/${(q)3}}"
   cmd="${cmd//\{prompt\}/${(q)4}}"
   cmd="${cmd//\{project\}/${(q)5}}"
-  cmd="${cmd//\{type\}/${(q)6}}"
   eval "$cmd"
 }
 
@@ -129,7 +119,7 @@ except Exception: print("")')"
   cd "$dir" || return 1
   open="$(_cws_open_cmd)"
   if [[ -z "$open" ]]; then print -r -- "$dir"; return 0; fi
-  _cws_run_template "$open" "$dir" "${title:-${dir:t}}" "$prompt" "" ""
+  _cws_run_template "$open" "$dir" "${title:-${dir:t}}" "$prompt" ""
 }
 
 claude-new() {
@@ -137,7 +127,7 @@ claude-new() {
   setopt local_options no_nomatch
 
   local name="" ticket="" canon="" dir slug started audit=1 ttype="" prompt="" fresh=0
-  local goal="" done_when="" project="" front="" open after
+  local goal="" done_when="" project="" open
   local -a paths=()
 
   while [[ "$1" == -* ]]; do
@@ -150,7 +140,7 @@ claude-new() {
       --new) fresh=1; shift ;;
       -T|--type)     ttype="$2";       shift 2 ;;
       -A|--project)  project="$2";     shift 2 ;;
-      -F|--front)    front="$2";       shift 2 ;;
+      -F|--front)    print -u2 -- "claude-new: -F is gone: a request has a project only (-A, see claude-project)"; return 1 ;;
       -g|--goal)     goal="$2";       shift 2 ;;
       --done)        done_when="$2";   shift 2 ;;
       --path)
@@ -176,13 +166,12 @@ print("{:<14} {:<16} {:<9}".format(d.get("ticket") or "-",
         done
         return 0 ;;
       -h|--help)
-        print -r -- 'claude-new [-n] [-t TICKET] [-T TYPE] [-A PROJECT] [-F TYPE] [-g GOAL] [--done TEXT] [--path DIR]... [--prompt TEXT] [name]'
+        print -r -- 'claude-new [-n] [-t TICKET] [-T TYPE] [-A PROJECT] [-g GOAL] [--done TEXT] [--path DIR]... [--prompt TEXT] [name]'
         print -r -- '    create a YYYY/MM/DD/HH-mm-ss_slug folder, then open it with CWS_OPEN_CMD'
         print -r -- "    (now: ${$(_cws_open_cmd):-nothing, the folder path is printed})"
         print -r -- '    --prompt TEXT is the first prompt, e.g. --prompt /weekly-review: {prompt} in CWS_OPEN_CMD'
         print -r -- "    TICKET is optional: PREFIX-123 (e.g. $CWS_TICKET_EXAMPLE); asked on a terminal, Enter for none (Other)"
-        print -r -- '    -A / --project and -F / --front place it in T3 (CWS_PROJECTS, CWS_TYPES): {project} and {type}'
-        print -r -- '    in CWS_AFTER_NEW_CMD; chosen from the context if omitted'
+        print -r -- '    -A / --project SLUG: its project (claude-project lists them); chosen for you if omitted'
         print -r -- '    -T / --type records a task type; never asked'
         print -r -- '    -g / --goal is what the session should deliver (default: the name), --done how you will know'
         print -r -- '    --path DIR (repeatable): a folder or repo outside the request that is part of the work'
@@ -300,12 +289,18 @@ json.dump({
   print -r -- "→ $ticket  ${ttype:+[$ttype]  }${dir#$CLAUDE_WORK_ROOT/}${${audit:#1}:+  (no-audit)}"
   cd "$dir" || return 1
 
-  # What runs once the folder exists (T3's sidebar placement, before T3 first sees the folder: it
-  # caches a project's repository for 15 minutes), then what opens it. Nothing waits for the app,
-  # so ended_at stays empty.
-  after="$(_cws_after_new_cmd)"
-  [[ -n "$after" ]] && { _cws_run_template "$after" "$dir" "$name" "$prompt" "$project" "$front" || true; }
+  # Its project: -A, else chosen by claude-project (which also tells the app, CWS_PLACE_CMD).
+  # Never fatal: without claude-project or a project list, the request has none.
+  if command -v claude-project >/dev/null 2>&1; then
+    local -a hint=()
+    [[ -n "$project" ]] && hint=(--project "$project")
+    claude-project pick --dir "$dir" "${hint[@]}" || true
+    project="$(WS_DIR="$dir" "$CWS_PYTHON" -c 'import json,os
+try: print(json.load(open(os.path.join(os.environ["WS_DIR"], ".session.json"))).get("project") or "")
+except Exception: print("")')"
+  fi
+  # Then what opens it. Nothing waits for the app, so ended_at stays empty.
   open="$(_cws_open_cmd)"
   if [[ -z "$open" ]]; then print -r -- "$dir"; return 0; fi
-  _cws_run_template "$open" "$dir" "$name" "$prompt" "$project" "$front"
+  _cws_run_template "$open" "$dir" "$name" "$prompt" "$project"
 }

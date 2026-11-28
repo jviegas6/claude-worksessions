@@ -1,46 +1,35 @@
 #!/usr/bin/env python3
-"""claude-area: where a request sits in T3 Code's sidebar: its project and its type.
+"""claude-area: the T3 Code adapter that puts a request under its project's heading.
 
-  claude-area                       this request's project and type, and the ones you can use
-  claude-area PROJECT               move it to PROJECT (a thread running here carries on)
-  claude-area --type TYPE           change its type
-  claude-area none                  take it out: T3 shows the project on its own
-  claude-area --pick [PROJECT] [--type TYPE]
-                                    choose what isn't given from the ticket, name and goal
-  claude-area --anchors             make sure every heading shows in T3
+  claude-area --dir DIR PROJECT     put the request in DIR under PROJECT's heading (a running
+                                    thread carries on)
+  claude-area --dir DIR none        take it out: T3 shows the folder on its own
+  claude-area --anchors             make sure every active project's heading shows in T3
   claude-area --gc                  compact the snapshot data and show its size
-  claude-area --backfill CSV [--apply]
-                                    group older requests from a reviewed list (project,type,folder)
-  claude-area --undo LOG            take back what a backfill did
-  claude-area --dir DIR ...         act on DIR instead of the current folder
 
-T3's sidebar has two levels, a heading and its threads. A project in CWS_PROJECTS is one heading,
-sessions/PROJECT, and its threads start with [type]. Anything else is ad-hoc and gets a heading
-per type, ad-hoc/TYPE. CWS_TYPES lists the types; the last is the fallback.
+claude-project decides the project and runs this through CWS_PLACE_CMD (the t3 preset); it isn't
+meant to be run by hand. Projects come from _config/projects.json.
 
-T3 groups the projects that share a git remote, so each heading is one git directory outside the
-synced work root, with a placeholder remote that is never pushed to, and a request's `.git` is a
-one-line file pointing at it. That file is all that changes: the folder stays where it is, so
-transcripts, the audit and a running thread are not touched. T3 caches a project's repository for
-up to 15 minutes, so a change shows up in its sidebar by then.
+T3's sidebar has two levels, a heading and its threads, and groups the folders that share a git
+remote. So each heading is one git directory outside the synced work root, with a placeholder
+remote that is never pushed to, and a request's `.git` is a one-line file pointing at it. That
+file is all that changes: the folder stays where it is, so transcripts, the audit and a running
+thread are not touched. T3 caches a project's repository for up to 15 minutes, so a change shows
+up in its sidebar by then. A project that was an ad-hoc request type before 4.0 (alias
+"ad-hoc/<type>") keeps that heading's git directory, so its old requests stay with it.
 
 T3 shows a heading only when it has two projects, so each one also has an anchor: an empty project
 outside the work root that T3 hides. It keeps the heading there from the first session on.
 """
 
 import argparse
-import csv
-import datetime as dt
 import glob
 import importlib.machinery
 import importlib.util
-import json
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 
 def load_audit():
@@ -81,33 +70,18 @@ EXCLUDE = """.quality.jsonl
 *.pptx
 *.docx
 """
-WHY = """Place a work request. Project: one of the listed projects if the request clearly belongs to
-it, else {adhoc}. Type: data (new or changed data, pipelines, ingestion), networking (connectivity,
-private endpoints, DNS, firewalls), resources (new cloud or platform resources, capacity, cost),
-access (permissions, groups, service principals, secrets), report (dashboards, KPIs, reports,
-emails about them), tool (the user's own tooling and automation), investigation (looking into
-something when the work to do isn't clear yet).""".format(adhoc=ADHOC)
-
-
-def names(key):
-    return [a for a in re.split(r"[,\s]+", CA.CONFIG.get(key) or "") if a]
-
-
-def projects():
-    return names("CWS_PROJECTS")
-
-
-def types_():
-    return names("CWS_TYPES")
 
 
 def store():
     return CA.CONFIG.get("CWS_AREAS_DIR") or os.path.join(HOME, ".local", "share", "claude-worksessions", "areas")
 
 
-def group_of(project, front):
-    """The heading a request sits under."""
-    return "{}/{}".format(ADHOC, front) if project == ADHOC else "sessions/" + project
+def group_of(p):
+    """The heading a project's requests sit under: its pre-4.0 ad-hoc heading if it was one."""
+    for alias in p.get("aliases") or []:
+        if alias.startswith(ADHOC + "/"):
+            return alias
+    return "sessions/" + p["slug"]
 
 
 def gitdir(group):
@@ -142,7 +116,7 @@ def t3_command():
             os.path.join(HOME, ".t3", "bin", "t3"))
 
 
-def ensure_anchor(group):
+def ensure_anchor(group, title=None):
     """Add the heading's empty project to T3, once. Without T3 running it says so and tries again
     next time: grouping works either way, the heading just waits for a second project."""
     folder = os.path.join(store(), "anchors", group.replace("/", "--"))
@@ -153,7 +127,7 @@ def ensure_anchor(group):
     with open(os.path.join(folder, ".git"), "w", encoding="utf-8") as fh:
         fh.write("gitdir: {}\n".format(gitdir(group)))
     try:
-        r = subprocess.run([t3_command(), "project", "add", folder, "--title", group], capture_output=True,
+        r = subprocess.run([t3_command(), "project", "add", folder, "--title", title or group], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, timeout=20)
         ok, err = r.returncode == 0 or "AlreadyExists" in r.stderr, r.stderr.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -176,30 +150,6 @@ def request_dir(start):
     raise SystemExit("claude-area: {} is not inside a request folder".format(start))
 
 
-def read_meta(path):
-    try:
-        with open(os.path.join(path, ".session.json"), encoding="utf-8") as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def write_meta(path, **values):
-    """Set keys in .session.json; a value of None removes the key."""
-    d = read_meta(path)
-    d.pop("area", None)
-    for k, v in values.items():
-        if v is None:
-            d.pop(k, None)
-        else:
-            d[k] = v
-    tmp = os.path.join(path, ".session.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=2)
-    os.replace(tmp, os.path.join(path, ".session.json"))
-
-
 def pointer_of(path):
     """What the folder's .git points at: None if there's no .git; raises if it isn't one of ours."""
     p = os.path.join(path, ".git")
@@ -220,149 +170,22 @@ def clear(path):
     p = os.path.join(path, ".git")
     if os.path.exists(p):
         os.remove(p)
-    write_meta(path, project=None, front=None)
 
 
-def place(path, project=None, front=None):
-    """Put the request under project and type, keeping whichever isn't given. A running thread
-    keeps working: only the .git file and two keys in .session.json change."""
+def place(path, slug):
+    """Point the request's .git at its project's heading. Only that file changes."""
     pointer_of(path)
-    meta = read_meta(path)
-    project = project or meta.get("project") or ADHOC
-    front = front or meta.get("front") or fallback_type()
-    if project not in projects() + [ADHOC]:
-        raise SystemExit("claude-area: no project {!r}. Projects: {}".format(project, ", ".join(projects() + [ADHOC])))
-    if front not in types_():
-        raise SystemExit("claude-area: no type {!r}. Types: {}".format(front, ", ".join(types_()) or "(none set in CWS_TYPES)"))
-    group = group_of(project, front)
+    p = CA.project_index().get((slug or "").lower())
+    if not p:
+        raise SystemExit("claude-area: no project {!r} in {}".format(slug, CA.projects_path()))
+    group = group_of(p)
     g = ensure_gitdir(group)
-    ensure_anchor(group)
-    p = os.path.join(path, ".git")
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    ensure_anchor(group, p["title"])
+    dot = os.path.join(path, ".git")
+    with open(dot + ".tmp", "w", encoding="utf-8") as fh:
         fh.write("gitdir: {}\n".format(g))
-    os.replace(tmp, p)
-    write_meta(path, project=project, front=front)
-    if project != ADHOC:
-        remember(meta.get("ticket"), project)
+    os.replace(dot + ".tmp", dot)
     return group
-
-
-def fallback_type():
-    return types_()[-1] if types_() else ""
-
-
-def ticket_index():
-    return os.path.join(store(), "tickets.json")
-
-
-def read_index():
-    try:
-        with open(ticket_index(), encoding="utf-8") as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def remember(ticket, area):
-    """Note a ticket's latest area. Local, because reading every .session.json through OneDrive
-    takes over a minute and claude-new waits for the answer."""
-    if not re.match(r"^[A-Z][A-Z0-9]+-\d+$", ticket or ""):
-        return
-    d = read_index()
-    d[ticket] = area
-    os.makedirs(store(), exist_ok=True)
-    tmp = ticket_index() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=2)
-    os.replace(tmp, ticket_index())
-
-
-def from_ticket(ticket):
-    """The project of the latest request on this ticket."""
-    project = read_index().get(ticket or "")
-    return project if project in projects() else ""
-
-
-def from_model(meta):
-    """Ask a small model. Returns (project, type), empty where there's no clear answer: claude-new
-    must not stall on it."""
-    project_names, type_names = projects() + [ADHOC], types_()
-    schema = {"type": "object", "properties": {"project": {"enum": project_names}, "type": {"enum": type_names}},
-              "required": ["project", "type"], "additionalProperties": False}
-    msg = "Projects: {}\nTypes: {}\nRequest name: {}\nGoal: {}\nTask type: {}\nTicket: {}".format(
-        ", ".join(project_names), ", ".join(type_names), meta.get("name") or "", meta.get("goal") or "",
-        meta.get("task_type") or "", meta.get("ticket") or "")
-    cmd = ["claude", "-p", "--settings", json.dumps({"disableAllHooks": True}), "--strict-mcp-config",
-           "--model", CA.CONFIG.get("CWS_AREA_MODEL") or "haiku", "--tools", "", "--no-session-persistence",
-           "--system-prompt", WHY, "--output-format", "json", "--json-schema", json.dumps(schema), msg]
-    env = dict(os.environ)          # the Claude login of whoever runs it
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=tempfile.gettempdir(),
-                           stdin=subprocess.DEVNULL, timeout=float(CA.CONFIG.get("CWS_AREA_TIMEOUT") or 20))
-        answer = json.loads(r.stdout or "{}").get("structured_output") or {}
-        project, front = answer.get("project"), answer.get("type")
-    except (subprocess.TimeoutExpired, OSError, ValueError, AttributeError):
-        return "", ""
-    return (project if project in project_names else "", front if front in type_names else "")
-
-
-def pick(path, project=None, front=None):
-    """Choose what isn't given and place a new request. Silent when no types are configured; a
-    request already placed is kept. Never fails: claude-new carries on with it ungrouped."""
-    meta = read_meta(path)
-    if not types_() or (meta.get("project") and meta.get("front") and not (project or front)):
-        return
-    project = project or from_ticket(meta.get("ticket"))
-    if not (project and front):
-        guess_project, guess_front = from_model(meta)
-        project, front = project or guess_project, front or guess_front
-    try:
-        print("Group: " + place(path, project or ADHOC, front or fallback_type()))
-    except SystemExit as e:
-        print(e, file=sys.stderr)
-
-
-def backfill(path_csv, apply):
-    """Place older requests from a reviewed list. Without --apply it only counts."""
-    with open(path_csv, newline="", encoding="utf-8") as fh:
-        rows = [r for r in csv.DictReader(fh) if r.get("project") and r.get("folder")]
-    groups = {}
-    for r in rows:
-        name = group_of(r["project"], r.get("type"))
-        groups[name] = groups.get(name, 0) + 1
-    for name in sorted(groups):
-        print("{:<32} {:>4}".format(name, groups[name]))
-    if not apply:
-        print("{} requests. Nothing changed: add --apply.".format(len(rows)))
-        return
-    log = os.path.join(ROOT, "_audit", "areas", "backfill-{:%Y%m%d-%H%M%S}.jsonl".format(dt.datetime.now()))
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    done = 0
-    with open(log, "a", encoding="utf-8") as out:
-        for r in rows:
-            path = r["folder"]
-            before = read_meta(path)
-            if not before or before.get("project"):     # gone, or placed since the list was made
-                continue
-            try:
-                place(path, r["project"], r.get("type"))
-            except SystemExit as e:
-                print(e, file=sys.stderr)
-                continue
-            out.write(json.dumps({"folder": path, "group": group_of(r["project"], r.get("type"))}) + "\n")
-            done += 1
-    print("Placed {} of {}. Undo: claude-area --undo {}".format(done, len(rows), log))
-
-
-def undo(log):
-    count = 0
-    with open(log, encoding="utf-8") as fh:
-        for line in fh:
-            clear(json.loads(line)["folder"])
-            count += 1
-    print("Took {} requests out of their groups.".format(count))
 
 
 def size(path):
@@ -378,57 +201,27 @@ def compact():
         print("Nothing stored yet.")
 
 
-def show(start):
-    print("Projects: " + ", ".join(projects() + [ADHOC]))
-    print("Types: " + (", ".join(types_()) or "(none set in CWS_TYPES)"))
-    try:
-        path = request_dir(start)
-    except SystemExit:
-        return
-    d = read_meta(path)
-    print("This request: " + (group_of(d["project"], d.get("front")) if d.get("project") else "(ungrouped)"))
-
-
-def report(path):
-    d = read_meta(path)
-    print("Group: " + group_of(d["project"], d["front"]))
-    print("Thread title: " + CA.thread_title(d))
-    print("T3's sidebar shows it within 15 minutes.")
-
-
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="claude-area", description=__doc__.split("\n")[0])
-    p.add_argument("project", nargs="?", help="the project to put this request in, ad-hoc, or none")
-    p.add_argument("--type", dest="front", help="the type of request")
+    p = argparse.ArgumentParser(prog="claude-area", description=__doc__.split("\n")[1])
+    p.add_argument("project", nargs="?", help="the project's slug, or none")
     p.add_argument("--dir", default=".", help="the request folder (default: the current one)")
-    p.add_argument("--pick", action="store_true", help="choose what isn't given from the request's context")
     p.add_argument("--anchors", action="store_true", help="make sure every heading shows in T3")
     p.add_argument("--gc", action="store_true", help="compact the snapshot data and show its size")
-    p.add_argument("--backfill", metavar="CSV", help="group older requests from a reviewed list")
-    p.add_argument("--apply", action="store_true", help="with --backfill: make the changes")
-    p.add_argument("--undo", metavar="LOG", help="take back what a backfill did")
     a = p.parse_args(argv)
     if a.anchors:
-        for name in ["sessions/" + x for x in projects()] + [group_of(ADHOC, x) for x in types_()]:
-            ensure_gitdir(name)
-            ensure_anchor(name)
+        for x in CA.load_projects()["projects"]:
+            if x.get("active", True):
+                ensure_gitdir(group_of(x))
+                ensure_anchor(group_of(x), x["title"])
     elif a.gc:
         compact()
-    elif a.backfill:
-        backfill(a.backfill, a.apply)
-    elif a.undo:
-        undo(a.undo)
-    elif a.pick:
-        pick(request_dir(a.dir), a.project, a.front)
     elif a.project == "none":
         clear(request_dir(a.dir))
         print("Taken out of its group.")
-    elif a.project or a.front:
-        path = request_dir(a.dir)
-        place(path, a.project, a.front)
-        report(path)
+    elif a.project:
+        print("T3 heading: " + place(request_dir(a.dir), a.project) + " (shows within 15 minutes)")
     else:
-        show(a.dir)
+        p.print_usage()
 
 
 if __name__ == "__main__":

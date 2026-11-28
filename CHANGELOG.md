@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+- **One label per request: its project.** `claude-project` keeps the list in
+  `_config/projects.json` and is the only thing that writes it. `add` checks every new title: 3–40
+  characters, letters/digits/spaces/`& - /`, not a near-copy of an existing one (case, plurals,
+  "ad hoc" spellings, close spellings), and at most `CWS_PROJECTS_MAX` (20) active. Also
+  `rename`, `retire`, `merge` (the old slug becomes an alias), `init` (a first list from
+  `CWS_PROJECTS` and `CWS_TYPES`), `set`, `pick`, `backfill` and `undo`. `claude-new` picks a
+  project from the ticket's last one or the model's choice from the active list, and never makes
+  one up: nothing fits means the fallback project. Requests from before stay as they are:
+  `ad-hoc` plus a request type resolves through the alias `ad-hoc/<type>`. Request types,
+  `claude-new -F` and the `[type]` thread-title prefix are gone. A project's optional `section`
+  decides its part of the weekly report; the detail and activity CSVs gain a `project` column.
+- **No app in the core.** `CWS_APP` (`t3`, `paseo`) presets three templates: `CWS_OPEN_CMD`
+  (open a new request), `CWS_PLACE_CMD` (put it under its project's heading) and
+  `CWS_RESUME_CMD` (open a past session from `claude-search`). `CWS_AFTER_NEW_CMD` and
+  `claude-search --t3` are gone; `--cli` resumes in the terminal. `claude-area` is the T3 adapter
+  only: one heading per project, and a former ad-hoc type keeps its heading. The app's rules for
+  Claude (T3's thread states, Paseo's workspaces) come from `config/apps/<app>.md` or
+  `_config/app.md` into `CLAUDE.md`.
+- **Paseo adapter, `claude-paseo`.** A project is a Paseo project (an empty anchor folder per
+  project), a request folder its workspace, a session an agent: `--open` makes them once and
+  starts the agent (`CWS_PASEO_PROVIDER`, default claude), `--resume` imports a past session.
+  Paseo's CLI can't move a workspace, so `--place` says so instead.
+- **Any model.** Every model call (project pick, `claude-search --ai`, `claude-retro`) runs
+  `CWS_LLM_CMD`, prompt on stdin, answer on stdout; unset, it is `claude -p`.
+- **One Claude config dir by default.** `CWS_PROFILES` is gone; `CWS_CLAUDE_HOMES` (default
+  `~/.claude`) lists where transcripts are read.
+
 - **Removed what wasn't used.** Gone: `claude-delete`, `claude-guard` and the two prompt-quality
   hooks (`claude-hook-vague`, `claude-hook-notfound`), `claude-type`, `claude-goal`,
   `claude-wait`, `claude-resume`, `ws`, `y`, the VS Code sidebar and the yazi extras. Use over the

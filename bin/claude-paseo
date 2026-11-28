@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""claude-paseo: the Paseo adapter. A project is a Paseo project, a request folder its workspace,
+a session an agent in it.
+
+  claude-paseo --open DIR [--prompt TEXT]   the request's workspace under its project (made the
+                                            first time), an agent started with TEXT (a new
+                                            workspace with no TEXT gets the kickoff prompt),
+                                            then the Paseo app
+  claude-paseo --place DIR                  after a project change: says where the workspace is
+  claude-paseo --resume ID --dir DIR        bring session ID into Paseo (paseo import) and open it
+
+Set CWS_APP="paseo" and claude-new, claude-project and claude-search use these (CWS_OPEN_CMD,
+CWS_PLACE_CMD, CWS_RESUME_CMD). The paseo CLI is CWS_PASEO_BIN, else `paseo` on PATH, else the
+one inside /Applications/Paseo.app. CWS_PASEO_PROVIDER picks the agent's provider, or
+provider/model (e.g. claude, codex/gpt-5.4); empty = claude.
+
+A Paseo project needs a folder of its own; each one is an empty folder under
+~/.local/share/claude-worksessions/paseo/, named by slug, and paseo.json there remembers its id.
+A workspace may live anywhere, so request folders stay where they are.
+
+Paseo's CLI has no command that moves a workspace to another project, so --place only reports
+it: a request whose project changes keeps its workspace where it is, and says so.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+
+def load_audit():
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "claude-audit")
+    if not os.path.isfile(path):
+        path = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude-audit")
+    loader = importlib.machinery.SourceFileLoader("claude_audit", path)
+    spec = importlib.util.spec_from_loader("claude_audit", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+CA = load_audit()
+HOME = os.path.expanduser("~")
+APP_BIN = "/Applications/Paseo.app/Contents/Resources/bin/paseo"
+
+
+def die(msg):
+    raise SystemExit("claude-paseo: " + msg)
+
+
+def paseo_bin():
+    return CA.CONFIG.get("CWS_PASEO_BIN") or shutil.which("paseo") or APP_BIN
+
+
+def store():
+    return os.path.join(CA.CONFIG.get("CWS_PASEO_DIR") or os.path.join(HOME, ".local", "share", "claude-worksessions"),
+                        "paseo")
+
+
+def paseo(*args):
+    """Run the paseo CLI with --json; its parsed output. A daemon that isn't running says how to start it."""
+    try:
+        r = subprocess.run([paseo_bin()] + list(args) + ["--json"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        die("paseo {}: {}".format(args[0], e))
+    try:
+        out = json.loads(r.stdout or "null")
+    except ValueError:
+        out = None
+    if isinstance(out, dict) and out.get("error"):
+        err = out["error"]
+        if err.get("code") == "DAEMON_NOT_RUNNING":
+            die("the Paseo daemon isn't running: paseo daemon start")
+        die("paseo {}: {}".format(" ".join(args[:2]), err.get("message") or err))
+    if r.returncode:
+        die("paseo {}: {}".format(" ".join(args[:2]), (r.stderr or r.stdout).strip()[:300]))
+    return out
+
+
+def ids():
+    try:
+        with open(os.path.join(store(), "paseo.json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ids(d):
+    os.makedirs(store(), exist_ok=True)
+    path = os.path.join(store(), "paseo.json")
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=2)
+    os.replace(path + ".tmp", path)
+
+
+def meta(path):
+    try:
+        with open(os.path.join(path, ".session.json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def project_for(d):
+    """The request's project entry, else the fallback's, else None (the workspace then gets a
+    project of its own folder, as Paseo does by default)."""
+    reg = CA.load_projects()
+    p = CA.project_of(d, reg)
+    if not p and reg.get("fallback"):
+        p = CA.project_index(reg).get(reg["fallback"].lower())
+    return p
+
+
+def ensure_project(p):
+    """The Paseo project id for project entry P: remembered, else found by its folder, else made."""
+    known = ids()
+    projects = paseo("project", "ls") or []
+    by_id = {x.get("projectId"): x for x in projects}
+    pid = known.get(p["slug"])
+    if pid not in by_id:
+        folder = os.path.join(store(), p["slug"])
+        found = [x for x in projects if os.path.realpath(x.get("path") or "") == os.path.realpath(folder)]
+        if found:
+            pid = found[0]["projectId"]
+        else:
+            os.makedirs(folder, exist_ok=True)
+            pid = paseo("project", "create", folder)["projectId"]
+        known[p["slug"]] = pid
+        save_ids(known)
+    if (by_id.get(pid) or {}).get("name") != p["title"]:
+        paseo("project", "rename", pid, p["title"])
+    return pid
+
+
+def workspace_of(path):
+    real = os.path.realpath(path)
+    for w in paseo("workspace", "ls") or []:
+        if os.path.realpath(w.get("cwd") or "") == real:
+            return w
+    return None
+
+
+def open_app():
+    if sys.platform == "darwin":
+        subprocess.call(["open", "-a", "Paseo"])
+
+
+def open_request(path, prompt=None):
+    path = os.path.realpath(path)
+    d = meta(path)
+    title = CA.thread_title(d) or os.path.basename(path)
+    w = workspace_of(path)
+    new = w is None
+    if new:
+        p = project_for(d)
+        args = ["workspace", "create", "--isolation", "local", "--path", path, "--title", title]
+        if p:
+            args += ["--project", ensure_project(p)]
+        w = paseo(*args)
+        print("Paseo: workspace {}{}".format(title, " under " + p["title"] if p else ""))
+    if prompt or new:
+        args = ["run", "--no-wait", "--workspace", w["workspaceId"], "--title", title]
+        args += ["--provider", CA.CONFIG.get("CWS_PASEO_PROVIDER") or "claude"]   # paseo run requires one
+        paseo(*(args + [prompt or CA.kickoff_prompt(path, d)]))
+    open_app()
+
+
+def place(path):
+    w = workspace_of(path)
+    p = project_for(meta(path))
+    if w and p and w.get("project") != p["title"]:
+        print("Paseo: this workspace stays under {} (Paseo can't move a workspace); new requests go "
+              "under {}.".format(w.get("project"), p["title"]), file=sys.stderr)
+
+
+def resume(session, path):
+    provider = (CA.CONFIG.get("CWS_PASEO_PROVIDER") or "claude").split("/")[0]
+    paseo("import", session, "--provider", provider, "--cwd", os.path.realpath(path))
+    open_app()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="claude-paseo", description=__doc__.split("\n")[0])
+    p.add_argument("--open", metavar="DIR")
+    p.add_argument("--prompt", default="")
+    p.add_argument("--place", metavar="DIR")
+    p.add_argument("--resume", metavar="ID")
+    p.add_argument("--dir", default=".")
+    a = p.parse_args(argv)
+    if a.open:
+        open_request(a.open, a.prompt or None)
+    elif a.place:
+        place(a.place)
+    elif a.resume:
+        resume(a.resume, a.dir)
+    else:
+        p.print_usage()
+
+
+if __name__ == "__main__":
+    main()

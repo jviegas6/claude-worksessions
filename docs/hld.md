@@ -3,16 +3,15 @@
 | | |
 |---|---|
 | System | claude-worksessions |
-| Version | 2.16.1 |
-| Companion documents | [Low-Level Design](lld.md) · [User guide](user-guide.md) · [claude-guard HLD](guard/hld.md) |
+| Version | 4.0.0 |
+| Companion documents | [Low-Level Design](lld.md) · [User guide](user-guide.md) |
 
 ## 1. Purpose
 
-claude-worksessions turns Claude Code from a tool you open anywhere into an organised,
-accountable way of working. Every piece of work gets its own dated folder with its metadata.
-Several Claude accounts share one history. Time, search, daily and weekly reporting are
-rebuilt from what Claude already records, and guard rails keep sessions on the request they
-were given. Nothing needs maintaining by hand.
+claude-worksessions turns an AI coding agent from a tool you open anywhere into an accountable
+way of working. Every piece of work gets its own folder with its ticket and project. Search,
+the time audit and the weekly review are rebuilt from what the agent already records. Nothing
+needs maintaining by hand, and nothing in it is tied to one app or one model provider.
 
 ## 2. Goals and non-goals
 
@@ -20,145 +19,82 @@ were given. Nothing needs maintaining by hand.
 
 | # | Goal |
 |---|---|
-| G1 | One folder per request (`YYYY/MM/DD/HH-mm-ss_slug/`), created with its ticket, task type and goal, so every piece of work is findable and attributable. |
-| G2 | Every Claude login's sessions (subscriptions, inference gateways) in one audit and search, while the app that runs Claude (T3 Code by default) picks the login; opening a request in another app is a config line, not code. |
-| G3 | An audit of time worked per day, week and month, per ticket and task type, derived from the transcripts, with no timers. |
-| G4 | Search across every past session, with the command to resume it. |
-| G5 | Daily recap and weekly tracker filled from Claude sessions plus Teams, calendar, mail and Jira, with human decisions remembered in a ledger. |
-| G6 | Guard rails on how Claude works: ask when vague, stop when something doesn't exist, stay on the request. |
-| G7 | A VS Code sidebar over the same data, with each session in its own tab. |
+| G1 | One folder per request (`YYYY/MM/DD/HH-mm-ss_slug/`) with its ticket and project, so every piece of work is findable and attributable. |
+| G2 | One label per request, the project, from a list that can grow but only through checks that keep it free of near-copies and junk. |
+| G3 | An audit of time worked per day, week and month, per ticket and project, derived from the transcripts, with no timers. |
+| G4 | Search across every past session, opening the one you pick in the app you use. |
+| G5 | Weekly tracker and report filled from sessions plus Teams, calendar, mail and Jira, with human decisions remembered in a ledger. |
+| G6 | A retrospective on prompts: where work stalled and a better way to ask. |
+| G7 | Any app (T3 Code, Paseo, an editor, a terminal) and any model provider, through config lines, not code. |
 | G8 | One config file per user, in a synced work root, so the setup moves between machines. |
-| G9 | Agnostic to the user's data, platforms and organisation. Anything specific lives in configuration. |
 
 **Non-goals**
 
-- Running or replacing Claude Code. The system wraps and configures it and reads its files.
-- Writing to Jira, Teams, mail or calendars. The skills read them; outputs are local files and the clipboard.
-- A server or shared database. Everything is local files plus a synced folder.
-- Multi-user use. One person's work root, Claude config dirs and history.
+- Running or replacing the agent or the app. The system starts them and reads their files.
+- Writing to Jira, Teams, mail or calendars. Skills read them; outputs are local files and the clipboard.
+- A server or a shared database. Everything is local files plus a synced folder.
+- Multi-user use. One person's work root and history.
+- Guarding sessions while they run (removed in 4.0: unused).
 
 ## 3. Context
 
 ```mermaid
 flowchart LR
-  U[User] --> SH[zsh functions<br/>claude-new · claude-resume · claude-type · claude-goal · ws]
-  U --> VS[VS Code<br/>Work sessions sidebar]
-  SH -->|CWS_OPEN_CMD| APP[T3 Code or another app]
-  APP --> CC[Claude Code<br/>one config dir per login]
-  VS --> CC
-  CC -->|transcripts .jsonl| T[(History<br/>CWS_CLAUDE_HOMES/*/projects)]
-  CC -->|hooks| H[claude-hook-vague · claude-hook-notfound · claude-guard]
-  SH --> W[(Work root<br/>request folders + _config + _audit)]
-  H --> W
-  T --> PY[Python commands<br/>claude-audit · claude-sessions · claude-search<br/>claude-delete · claude-retro]
+  U[User] --> N[claude-new]
+  N --> P[claude-project<br/>the project list]
+  N -->|CWS_OPEN_CMD| APP[the app<br/>T3 Code · Paseo · …]
+  P -->|CWS_PLACE_CMD| APP
+  APP --> AG[the agent<br/>Claude Code, Codex, …]
+  AG -->|transcripts .jsonl| T[(History<br/>CWS_CLAUDE_HOMES/*/projects)]
+  N --> W[(Work root<br/>request folders + _config + _audit)]
+  T --> PY[claude-audit · claude-search<br/>claude-sessions · claude-retro]
   W --> PY
-  PY --> W
-  SK[Skills<br/>installed separately] --> M365[(Microsoft 365<br/>connector)]
-  SK --> J[(Jira<br/>connector)]
-  SK --> PY
+  PY -->|CWS_RESUME_CMD| APP
+  PY -->|CWS_LLM_CMD| LLM[any model CLI]
+  P -->|CWS_LLM_CMD| LLM
+  SK[Skills<br/>installed separately] --> PY
   SK --> W
-  PY --> VS
 ```
-
-**External dependencies**
-
-| Dependency | Used for |
-|---|---|
-| Claude Code (CLI) | the agent; its transcripts, hooks, settings and headless mode (`claude -p`) |
-| zsh | the shell functions and installer |
-| Python 3 (standard library only) | every command in `bin/` except the VS Code wrapper |
-| fzf | `ws` |
-| pandoc | `claude-md-email`, yazi's HTML opener |
-| yazi, glow (optional) | file browsing and Markdown preview |
-| VS Code + `code` CLI (optional) | the sidebar extension, and the Claude extension's process wrapper |
-| Claude connectors: Microsoft 365, Atlassian | the recap and review skills |
-| A synced folder (OneDrive, iCloud) | the work root, so config and outputs follow the user |
 
 ## 4. Architecture
 
-### 4.1 Layers
-
 | Layer | Components | Responsibility |
 |---|---|---|
-| **Entry** | `claude-new`, `claude-resume`, `ws`, VS Code sidebar | start and resume work in the right folder, opened in the configured app |
-| **Metadata** | `.session.json`, `claude-type`, `claude-goal` | what a request is: ticket, task type, goal, audit flag |
-| **Agent configuration** | `install.sh`, rendered `CLAUDE.md`, optional hooks; the login is the app's | how Claude runs: which standing context, which rules |
-| **Guard rails** | `claude-hook-vague`, `claude-hook-notfound`, `claude-guard` | live checks on prompts and tool calls |
-| **Derived data** | `claude-sessions`, `claude-audit`, `claude-search`, `claude-retro` | read-only views over transcripts and folders |
+| **Entry** | `claude-new` | create a request folder, give it a project, open it in the app |
+| **Metadata** | `.session.json`, `claude-project`, `_config/projects.json` | what a request is: ticket, project, goal, audit flag |
+| **Core** | `claude-audit` (also the library) | config, app templates, the model command, the project registry, transcripts, the ledger |
+| **Derived data** | `claude-audit`, `claude-search`, `claude-sessions`, `claude-retro` | read-only views over transcripts and folders |
 | **Decisions** | weekly-review skill, `claude-audit --propose/--apply`, ledger | human decisions recorded once and reused |
-| **Housekeeping** | `claude-delete`, bin | remove noise safely and reversibly |
+| **App adapters** | `claude-t3-sync` + `claude-area` (T3 Code), `claude-paseo` (Paseo) | open, place and resume in one app; nothing else knows the app |
 | **Output** | `claude-md-email`, CSV exports, reports | share results |
 
-### 4.2 Components
+**Ports to the outside**, all in `config.env`:
 
-| Component | Kind | Role |
+| Port | What it is | Preset by `CWS_APP` |
 |---|---|---|
-| `shell/worksessions.zsh` | zsh, sourced from `~/.zshrc` | `claude-new`, `claude-resume`, `claude-type`, `claude-goal`, `ws`, `y`; loads the config; fills in and runs `CWS_AFTER_NEW_CMD` / `CWS_OPEN_CMD` |
-| `install.sh` / `uninstall.sh` | zsh | set up and remove everything outside the repo: config, work root, transcript retention and hooks per Claude config dir, links, VS Code, yazi, `~/.zshrc` block |
-| `bin/claude-audit` | Python | the core library and the time audit: transcripts → sessions → subjects → tracker rows; the ledger |
-| `bin/claude-sessions` | Python | session list, and the JSON feed for the sidebar (sessions, requests, files, deletability) |
-| `bin/claude-search` | Python | BM25 search over an incremental index, with ticket evidence and optional Claude re-ranking |
-| `bin/claude-delete` | Python | value check, move to a restorable bin, restore, purge |
-| `bin/claude-retro` | Python | friction signals in transcripts, judged by Claude; report and trend |
-| `bin/claude-guard` | Python | scope, pivot and loop checks as hooks, with a judge and journal ([design](guard/hld.md)) |
-| `bin/claude-hook-vague`, `bin/claude-hook-notfound` | Python | prompt-quality hooks |
-| `bin/claude-md-email` | Python | Markdown → inline-styled HTML on the clipboard |
-| `vscode/` | JavaScript extension | the Work sessions sidebar |
-| `templates/CLAUDE.md.tmpl` | template | the standing instructions every session reads |
-
-### 4.3 Code reuse between commands
-
-The Python commands share code without packaging. Each loads a sibling script as a module
-with `SourceFileLoader`, looking next to its own real path first and then in `~/.local/bin`:
-
-```mermaid
-flowchart LR
-  A[claude-audit<br/>core library] --> S[claude-sessions]
-  A --> Q[claude-search]
-  S --> D[claude-delete]
-  S --> R[claude-retro]
-```
-
-`claude-audit` owns configuration loading, transcript discovery, `.session.json` reading, moved
-folders, the no-audit list, the ledger and the shared text utilities. `claude-guard`, the
-hooks and `claude-md-email` are independent.
+| `CWS_OPEN_CMD` | open a new request | yes |
+| `CWS_PLACE_CMD` | show it under its project in the app | yes |
+| `CWS_RESUME_CMD` | open a past session | yes |
+| `CWS_LLM_CMD` | ask a model: prompt on stdin, answer on stdout | no (default `claude -p`) |
+| `CWS_CLAUDE_HOMES` | where transcripts are read | no (default `~/.claude`) |
 
 ## 5. Data
 
-### 5.1 Stores
-
 | Store | Location | Written by | Read by |
 |---|---|---|---|
-| Config | `<work root>/_config/config.env` (linked from `~/.config/claude-worksessions/config.env`) | `install.sh`, the user | everything |
-| Standing context | `_config/context.md` → inlined into `<work root>/CLAUDE.md` | the user, `install.sh` | every Claude session |
-| Request folder | `YYYY/MM/DD/HH-mm-ss_slug/` | `claude-new`, Claude, the user | everything |
-| Request metadata | `<request>/.session.json` | `claude-new`, `claude-type`, `claude-goal`, the sidebar | audit, sessions, search, delete, guard, `claude-t3-sync` |
-| Transcripts | `~/.claude-<shared>/projects/<encoded cwd>/<id>.jsonl` | Claude Code | audit, sessions, search, delete, retro |
-| Activity | `_audit/activity/YYYY-MM-DD.json` | the recap and review skills | `claude-audit`, `claude-search` |
-| Review ledger | `_audit/review/ledger.json` | `claude-audit --apply` only | audit, search, delete |
-| Jira cache | `_audit/review/jira.json` | weekly-review skill | audit, search |
-| Moved folders | `_audit/moved-folders.json` | the user, when folders move | audit, sessions, search |
-| Session → folder | `_audit/session-folders.json` | the user | audit, sessions |
-| No-audit list | `_audit/no-audit.txt` | the user | audit, sessions |
-| Exports | `_audit/claude-audit_*.csv`, `_daily/*.md`, `_audit/quality/*` | audit, recap, retro | the user |
-| Guard state and journal | `<request>/.scope.json`, `.quality.jsonl`; `_audit/guard/*.jsonl` | `claude-guard`, `claude-goal` | `claude-guard report/review` |
-| Pins | `_config/pinned.json` | the sidebar | the sidebar, `claude-delete` |
-| Bin | `~/.local/share/claude-worksessions/trash/` | `claude-delete` | `claude-delete`, the sidebar |
-| Caches | `~/.cache/claude-worksessions/written.json`; `~/.claude-session/cache/search-index.json` | sessions, search | the same |
+| Config | `<work root>/_config/config.env` (linked from `~/.config/claude-worksessions/`) | `install.sh`, the user | everything |
+| Project list | `_config/projects.json` | `claude-project` only | everything |
+| Standing context, app rules | `_config/context.md`, `config/apps/<app>.md` or `_config/app.md` → `<work root>/CLAUDE.md` | the user, `install.sh` | every agent session |
+| Request folder | `YYYY/MM/DD/HH-mm-ss_slug/` | `claude-new`, the agent, the user | everything |
+| Request metadata | `<request>/.session.json` | `claude-new`, `claude-project` | audit, search, sessions, adapters |
+| Transcripts | `<config dir>/projects/<encoded cwd>/<id>.jsonl` | the agent | audit, search, sessions, retro |
+| Activity, ledger, Jira cache | `_audit/activity/`, `_audit/review/` | skills; `claude-audit --apply` | audit, search |
+| Adapter state | `~/.local/share/claude-worksessions/` (T3 headings' git dirs and anchors; Paseo anchors and ids; the ticket → project index) | the adapters, `claude-project` | the same |
 
-### 5.2 Data principles
-
-- **Derive, don't record.** Time, sessions, files written and search results are rebuilt from
-  the transcripts on every run. The only hand-kept data is what can't be derived: ticket, type
-  and goal (`.session.json`) and review decisions (the ledger).
-- **One writer per store.** The ledger changes only through `claude-audit --apply`; activity
-  files only through the skills; `.session.json` only through the shell functions and the
-  sidebar's set-type.
-- **Synced versus local.** The work root is synced: config, requests, audit data, pins. The
-  transcripts, bin and caches are local, and the transcripts' retention is set to 10 years
-  (`cleanupPeriodDays`), because they are the audit trail.
-- **Stable identities.** Subjects, events and tracker rows get content-derived ids
-  (`sha1` prefixes), so decisions carry across weeks.
+**Principles.** Derive, don't record: time, sessions and search are rebuilt from transcripts on
+every run; the only hand-kept data is the ticket, project and goal, the project list, and review
+decisions. One writer per store. Old values keep working: a merged project's slug and a pre-4.0
+`ad-hoc` + type both resolve through aliases, so no request folder is rewritten.
 
 ## 6. Key flows
 
@@ -168,14 +104,14 @@ hooks and `claude-md-email` are independent.
 sequenceDiagram
   participant U as User
   participant N as claude-new
-  participant F as Work root
-  participant C as Claude Code
-  U->>N: claude-new -t PROJ-1 "topic"
-  N->>U: type / goal / audit questions (only what's missing)
-  N->>F: mkdir YYYY/MM/DD/HH-mm-ss_slug, write .session.json
-  N->>N: CWS_AFTER_NEW_CMD (claude-area: T3 sidebar group)
-  N->>C: CWS_OPEN_CMD (claude-t3-sync --open: project + first thread, on T3's chosen login)
-  C->>F: reads CLAUDE.md (standing context), writes outputs
+  participant P as claude-project
+  participant A as the app
+  U->>N: claude-new "topic" (ticket asked, Enter = none)
+  N->>N: mkdir YYYY/MM/DD/HH-mm-ss_slug, write .session.json
+  N->>P: pick --dir (hint: -A)
+  P->>P: ticket's last project, else the model's pick from the active list, else the fallback
+  P->>A: CWS_PLACE_CMD (T3 heading / Paseo project)
+  N->>A: CWS_OPEN_CMD (first message: the goal; act if clear)
 ```
 
 ### 6.2 Audit and weekly review
@@ -190,86 +126,33 @@ sequenceDiagram
   S->>A: write _audit/activity/*.json, _audit/review/jira.json
   S->>A: --week D --propose
   A-->>S: proposals: links (session ↔ meeting/mail/chat), task candidates
-  S->>S: ask the user only about what's new or ambiguous
   S->>A: --apply decisions.json
   A->>L: merge decisions
-  S->>A: --reconcile, summary, --detail, --csv
-  A-->>S: tracker rows that reconcile to the second
+  S->>A: --reconcile, summary, --report
 ```
 
-### 6.3 A session in VS Code
-
-The sidebar runs `claude-sessions -a --json`, and refreshes on file-watcher events (1.5 s
-debounce) under each Claude config dir's `projects` folder and the work root. Opening a session
-starts an editor terminal running `claude-resume --resume <id>` in the request folder, with the
-`CLAUDE_CONFIG_DIR` of the login it ran on when that isn't the default.
-
-### 6.4 Guard rails during a session
-
-Claude Code calls the hooks: `claude-hook-vague` and `claude-guard prompt` on each prompt,
-`claude-guard tool` before reads, `claude-hook-notfound` after commands and MCP calls, and
-`claude-guard stop` at the end of each answer. See [claude-guard HLD](guard/hld.md).
-
-## 7. Claude logins
-
-The app that runs Claude owns the logins: in T3 Code, each provider instance has its own config
-dir (`homePath`), and T3 picks one per thread. worksessions only reads their transcripts, from
-the dirs in `CWS_CLAUDE_HOMES`. A projects dir two of them share through a link (as releases
-before 3.1 set up) is read once, and a session id already found is not counted again. Which
-login ran a session isn't recorded: what matters to the audit is the request folder.
-
-## 8. Design decisions
+## 7. Design decisions
 
 | # | Decision | Alternatives | Rationale |
 |---|---|---|---|
-| D1 | A dated folder per request, named by local time without colons | one folder per ticket; free-form | chronological browsing; OneDrive rejects colons; a request is the unit of work, not the ticket |
-| D2 | Metadata in a small `.session.json` next to the work | a central database | travels with the folder, survives moves, readable by every tool and by Claude |
-| D3 | Time derived from transcript timestamps, with gaps capped | timers; calendar blocks | no discipline required; capped gaps (5 min in a turn, 2 min between) avoid counting idle time |
-| D4 | The app picks the Claude login; worksessions reads every login's transcripts (`CWS_CLAUDE_HOMES`) and opens a request through one command template (`CWS_OPEN_CMD`) | profiles chosen by `claude-new` (before 3.1) | T3 already manages logins per thread; switching apps is a config line, not code |
-| D5 | Standard-library Python, scripts loading scripts | a package with dependencies | install is a symlink; nothing to pip-install; runs on the system Python |
-| D6 | Human decisions in a ledger changed only by `--apply` | editing the tracker directly | decisions are made once and replayed; weeks can be regenerated |
-| D7 | Skills do the connector work; commands stay offline | commands calling Microsoft 365 or Jira APIs | no credentials in the tool; connectors come with the Claude account |
-| D8 | Standing context inlined into the work root's `CLAUDE.md` | `@import` | a parent `@import` isn't expanded for sessions in sub-folders, which is where every session runs |
-| D9 | Hooks registered per Claude config dir, fail-open, deduplicated by command | a plugin | works with any Claude Code install; never blocks a session on its own failure |
-| D10 | Sidebar data from a CLI (`claude-sessions --json`) | the extension reading transcripts itself | one implementation of the parsing, testable in Python |
-| D11 | Deletion to a local bin with a manifest | `rm` | reversible; refuses anything with value |
-| D12 | Releases from `VERSION` on `main` | manual tags | a merge that bumps `VERSION` is the release; the changelog section is required |
+| D1 | A dated folder per request | one folder per ticket; free-form | transcripts record the folder a session ran in, and the audit attributes through it; most work has no ticket |
+| D2 | Metadata in a small `.session.json` next to the work | a central database | travels with the folder, readable by every tool and by the agent |
+| D3 | Time derived from transcript timestamps, gaps capped | timers | no discipline required |
+| D4 | One label, the project, from a guarded list; the model may only choose, never add | free text; task type + request type + project (before 4.0) | four overlapping labels created friction; a closed list with checks keeps headings meaningful |
+| D5 | No app or provider in the core: three app templates, one model command | code per app; Claude-only calls | switching T3 → Paseo, or Claude → another provider, is config |
+| D6 | Adapters keep their own state outside the synced work root | in the work root | app state is per machine; the work root stays app-neutral |
+| D7 | Standard-library Python, scripts loading scripts | a package with dependencies | install is a symlink; runs on the system Python |
+| D8 | Human decisions in a ledger changed only by `--apply` | editing the tracker | decisions made once and replayed |
+| D9 | Skills do the connector work; commands stay offline | commands calling APIs | no credentials in the tool |
+| D10 | Remove what isn't used (guard, hooks, delete, type/goal/wait, VS Code, yazi) | keep them switched off | measured: almost no use in 60 days; less to maintain and explain |
 
-## 9. Non-functional characteristics
-
-| Aspect | Approach |
-|---|---|
-| Portability | macOS, Linux, WSL. OS detection in the installer, `claude-md-email`, `ws -o`. Package managers: Homebrew, apt, dnf, pacman, zypper |
-| Idempotency | every install step checks state first; anything replaced is backed up as `*.bak-<timestamp>`; CI re-runs the installer and requires "up to date" |
-| Safety | the installer never deletes Claude config dirs or data; `claude-delete` refuses anything booked, open, recent or with artifacts; hooks fail open |
-| Privacy | everything local or in the user's synced folder; the only network calls are Claude's own (`claude -p` for search re-ranking, retro and the guard judge) and the skills' connectors |
-| Performance | incremental caches for written files and the search index; the sidebar debounces refreshes; the guard's tool hook is ~36 ms |
-| Testability | ~330 pytest tests plus node tests for the extension; a 95 % coverage gate on `bin/`; zsh tested by running it; a real Linux install in CI |
-| Upgrades | `install.sh --update` moves the checkout to the newest release tag, prints the changelog gained and re-renders; `bin/` and `shell/` follow the checkout immediately |
-
-## 10. Constraints and assumptions
-
-- One user, one work root. The work root may be synced; the transcripts are not.
-- Claude Code's transcript format (`type`, `timestamp`, `promptId`, `ai-title`, `cost-state`…)
-  and hook contract are relied on as documented or observed; changes upstream may need
-  adaptation.
-- Local time is the machine's time zone; there's no per-user zone override in the audit.
-- Rendered files (`CLAUDE.md`, yazi config) change only when `install.sh` runs.
-
-## 11. Risks
+## 8. Constraints and risks
 
 | Risk | Mitigation |
 |---|---|
-| Claude Code changes its transcript or hook format | parsing is defensive (bad lines skipped); tests pin the fields used |
-| Transcripts deleted by retention | installer sets `cleanupPeriodDays` to 3650 and warns on shorter values |
-| A folder moved or renamed breaks attribution | `_audit/moved-folders.json` maps old to new paths for every reader |
-| Session missing from the audit | its login's config dir isn't in `CWS_CLAUDE_HOMES`; the installer asks for them |
-| Sync conflicts on shared files (pins, ledger) | small files, atomic local writes; single user |
-| Hook misbehaviour interrupts work | every hook fails open; the guard ships `off` and has a shadow mode |
-
-## 12. Evolution
-
-Planned or open, from the component designs and the issue tracker: guard enforce mode and child
-sessions with hand-off (`claude-branch`); guard events in the audit and weekly review; sidebar
-ideas (active sessions, request size, retro in the sidebar). Known limitations per component are
-listed in the [LLD](lld.md#15-known-limitations).
+| The agent changes its transcript format | parsing is defensive; tests pin the fields used |
+| Another provider's sessions aren't Claude Code transcripts | not read yet (LLD §14): a reader per format is the next step once such sessions exist |
+| T3 or Paseo change their CLI or behaviour | the adapter is the only code that knows; its tests stub the CLI |
+| Transcripts deleted by retention | installer sets `cleanupPeriodDays` to 3650 |
+| A synced folder keeps old requests online-only, so reads stall | keep the work root on the device (user guide §13) |
+| The project list drifts into near-duplicates | `add` checks, `merge` with aliases, a cap |

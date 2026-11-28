@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | System | claude-worksessions |
-| Version | 2.16.1 |
-| Companion documents | [High-Level Design](hld.md) · [User guide](user-guide.md) · [claude-guard LLD](guard/lld.md) |
+| Version | 4.0.0 |
+| Companion documents | [High-Level Design](hld.md) · [User guide](user-guide.md) |
 
 This document describes the implementation as it is. Function names refer to the file named
 in each section's title.
@@ -12,19 +12,18 @@ in each section's title.
 - [1. Repository layout and conventions](#1-repository-layout-and-conventions)
 - [2. Configuration](#2-configuration)
 - [3. Installation](#3-installation)
-- [4. Shell functions](#4-shell-functions-shellworksessionszsh)
+- [4. claude-new](#4-claude-new-shellworksessionszsh)
 - [5. Data formats](#5-data-formats)
 - [6. claude-audit](#6-claude-audit)
 - [7. claude-sessions](#7-claude-sessions)
 - [8. claude-search](#8-claude-search)
-- [9. claude-delete](#9-claude-delete)
+- [9. claude-project](#9-claude-project)
 - [10. claude-retro](#10-claude-retro)
-- [11. Hooks and claude-guard](#11-hooks-and-claude-guard)
+- [11. App adapters](#11-app-adapters)
 - [12. Output utilities](#12-output-utilities)
-- [13. VS Code extension](#13-vs-code-extension-vscode)
-- [14. Skills](#14-skills)
-- [15. Known limitations](#15-known-limitations)
-- [16. CI, release and tests](#16-ci-release-and-tests)
+- [13. Skills](#13-skills)
+- [14. Known limitations](#14-known-limitations)
+- [15. CI, release and tests](#15-ci-release-and-tests)
 
 ---
 
@@ -36,19 +35,21 @@ in each section's title.
 | `shell/worksessions.zsh` | zsh functions, sourced from a managed block in `~/.zshrc` |
 | `install.sh`, `uninstall.sh` | zsh; set up and remove everything outside the repo |
 | `config/*.example.*` | seeds for `<work root>/_config/` |
-| `templates/CLAUDE.md.tmpl` | the work root's `CLAUDE.md` |
-| `vscode/` | the sidebar extension (`extension.js`, `model.js`, `package.json`, `package_vsix.py`, `test/`) |
-| `yazi/` | yazi config template, glow styles, `md-email.css`, `md2html.sh` |
-| `tests/` | pytest suite; `vscode/test/` node tests run from `tests/test_vscode.py` |
-| `docs/` | this document, the HLD, user guide, command reference, configuration, folder layout, releasing, and `guard/` |
-| `VERSION`, `CHANGELOG.md` | release metadata (§16) |
+| `templates/CLAUDE.md.tmpl`, `templates/md-email.css` | the work root's `CLAUDE.md`; `claude-md-email`'s styles |
+| `config/apps/<app>.md` | the app's rules for the agent, rendered into `CLAUDE.md` as `{{APP_RULES}}` |
+| `tests/` | pytest suite |
+| `docs/` | this document, the HLD, user guide, command reference, configuration, folder layout, releasing |
+| `VERSION`, `CHANGELOG.md` | release metadata (§15) |
 
 **Module loading.** Python commands don't `import` each other. A loader function
 (`load_audit`, `load_sessions`) uses `importlib.machinery.SourceFileLoader` on the sibling script
 next to `realpath(__file__)`, falling back to `~/.local/bin/<name>`:
 
-- `claude-sessions`, `claude-search` → `claude-audit` (as `CA`)
-- `claude-delete`, `claude-retro` → `claude-sessions` (as `CS`), and `CS.CA`
+- `claude-sessions`, `claude-search`, `claude-project`, `claude-area`, `claude-t3-sync`,
+  `claude-paseo` → `claude-audit` (as `CA`), the core: config, app templates (`app_cmd`, `fill`,
+  `run_template`), the model command (`llm`), the project registry (`load_projects`,
+  `project_index`, `project_of`), `kickoff_prompt`, transcripts, `.session.json`, the ledger
+- `claude-retro` → `claude-sessions` (as `CS`), and `CS.CA`
 
 Importing `claude-audit` runs `load_config()` and fixes every path (`DEFAULT_ROOT`, `LEDGER_PATH`,
 …) at import time, which is why the tests re-import scripts per test.
@@ -71,31 +72,29 @@ are UTC ISO-8601 with `Z`; folder names and audit days use local time. Stable id
 | Reader | Accepts | Values | Precedence |
 |---|---|---|---|
 | zsh `_cws_load_config` (`shell/worksessions.zsh` L10–30) | `^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$`, any variable name | quoted: up to the first closing quote; bare: ` # comment` and trailing blanks removed; `$HOME`/`${HOME}` expanded | **the file overwrites** an environment variable of the same name (`typeset -g`) |
-| Python `load_config` (`claude-audit`, `claude-guard`) | `^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$` (an `export KEY=` line doesn't match) | same rules | **`CWS_*` environment variables override** the file |
-| VS Code `config()` (`extension.js`) | `^\s*([A-Za-z_][A-Za-z0-9_]*)=["']?([^"'#\n]*)["']?` | stops at `#` or a quote; `$HOME` expanded | file only |
+| Python `load_config` (`claude-audit`) | `^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$` (an `export KEY=` line doesn't match) | same rules | **`CWS_*` environment variables override** the file |
 
 A missing file leaves the defaults.
 
 ### 2.3 Keys
 
-| Key | Default | Consumers |
-|---|---|---|
-| `CWS_WORK_ROOT` | `$HOME/work_sessions` (fallback `CLAUDE_WORK_ROOT`) | all |
-| `CWS_ORG` | empty | skills (read from `config.env` at run time); `claude-audit` adds its words to `STOPWORDS` |
-| `CWS_USER_ROLE` | `data/platform engineer` (installer default) | skills; `claude-retro` judge prompt |
-| `CWS_TIMEZONE` / `CWS_TIMEZONE_WINDOWS` | `UTC` | skills (Outlook queries) |
-| `CWS_TICKET_EXAMPLE` | `PROJ-123` | `claude-new` prompts, `CLAUDE.md`, skills |
-| `CWS_JIRA_CLOUD_ID` | empty | weekly-review skill |
-| `CWS_TASK_TYPES` | `permissions, job errors, new features, security, investigation, data quality, tooling, documentation` | `claude-new` task-type menu |
-| `CWS_CLAUDE_HOMES` | `~/.claude` (else `~/.claude-<p>` per name in an old `CWS_PROFILES`) | transcript discovery (Python, shell, extension), installer (retention, hooks per dir), extension (watchers, skills) |
-| `CWS_OPEN_CMD` | T3 (`claude-t3-sync --open {dir} --prompt {prompt}`) when an old `CWS_OPEN="t3"` is set and the line is missing; else empty | `claude-new`; `claude-search` (opens in T3 when it names `claude-t3-sync`) |
-| `CWS_AFTER_NEW_CMD` | `claude-area --dir {dir} --pick {project} --type {type}` when the line is missing and `claude-area` is on PATH | `claude-new` |
-| `CWS_INSTALL_YAZI` | `1` | installer |
-| `CWS_GUARD_MODE`, `CWS_GUARD_MODEL`, `CWS_GUARD_CONFIG_DIR`, `CWS_GUARD_JUDGE_TIMEOUT`, `CWS_GUARD_IGNORE_NAMES`, `CWS_GUARD_MAX_EXTENSIONS` | `off` (`off`/`shadow`/`warn`/`enforce`), `haiku`, —, `25`, —, `2` | `claude-guard` ([LLD §2](guard/lld.md#2-configuration)) |
+[Configuration](configuration.md#configenv) lists every key with its default. The ones that change
+behaviour in code:
+
+| Key | Consumers |
+|---|---|
+| `CWS_WORK_ROOT` (fallback `CLAUDE_WORK_ROOT`) | all |
+| `CWS_CLAUDE_HOMES` (default `~/.claude`) | transcript discovery (Python and shell), installer (retention, old hooks out) |
+| `CWS_APP` (`CWS_OPEN` before 3.1) | `APP_PRESETS` in `claude-audit`, `_cws_open_cmd` in the shell, the installer (`config/apps/<app>.md`) |
+| `CWS_OPEN_CMD`, `CWS_PLACE_CMD`, `CWS_RESUME_CMD` | `claude-new`; `claude-project set`/`pick`; `claude-search` |
+| `CWS_LLM_CMD` | `CA.llm`: `claude-project pick`, `claude-search --ai`, `claude-retro` |
+| `CWS_PROJECTS_MAX`, `CWS_PICK_TIMEOUT` | `claude-project` |
+| `CWS_PROJECTS`, `CWS_TYPES` | `claude-project init` only |
+| `CWS_T3_*`, `CWS_AREAS_DIR` | `claude-t3-sync`, `claude-area` |
+| `CWS_PASEO_BIN`, `CWS_PASEO_PROVIDER`, `CWS_PASEO_DIR` | `claude-paseo` |
 
 Environment-only: `CWS_CONFIG`, `CWS_PYTHON` (interpreter for shell JSON helpers), `CWS_OS`
-(OS override), `CWS_CACHE_DIR`, `CWS_TRASH_DIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`,
-`CLAUDE_WORK_ROOT`, `CLAUDE_CONFIG_DIR`.
+(OS override), `CWS_CACHE_DIR`, `XDG_CACHE_HOME`, `CLAUDE_WORK_ROOT`, `CLAUDE_CONFIG_DIR`.
 
 ### 2.4 Other `_config/` files
 
@@ -103,8 +102,8 @@ Environment-only: `CWS_CONFIG`, `CWS_PYTHON` (interpreter for shell JSON helpers
 |---|---|---|
 | `context.md` | `config/context.example.md` | `install.sh` → inlined into `<work root>/CLAUDE.md` as `{{CONTEXT}}` |
 | `review-rules.md` | `config/review-rules.example.md` | weekly-review skill |
-| `guard-rules.md` | `config/guard-rules.example.md` | `claude-guard` judge |
-| `pinned.json` | — | VS Code sidebar, `claude-delete` |
+| `projects.json` | `claude-project init` | every command, through `CA.load_projects` |
+| `app.md` (optional) | — | `install.sh` → `{{APP_RULES}}`, instead of `config/apps/<app>.md` |
 
 Seeds are copied only when the file is missing.
 
@@ -138,39 +137,34 @@ backed up.
 2. **Configuration.** Resolves the config (existing link, `--config`, or asks for the work root).
    On first run copies the example with `CWS_WORK_ROOT` set, then (unless `--yes`/`--dry-run`)
    `configure_basics` (org, role, time zone, Windows zone name, example ticket, Atlassian cloud
-   id, yazi extras, `CWS_CLAUDE_HOMES`).
+   id, `CWS_CLAUDE_HOMES`).
    It then links `~/.config/claude-worksessions/config.env`, sources the shell file, takes the
    Claude config dirs from `CWS_CLAUDE_HOMES` (`~` expanded), and exports the render variables (`HOME`, `CWS_WORK_ROOT`, `CWS_ORG`,
    `CWS_USER_ROLE`, `CWS_TIMEZONE`, `CWS_TIMEZONE_WINDOWS`, `CWS_TICKET_EXAMPLE`, `CWS_JIRA_CLOUD_ID`).
-3. **Prerequisites.** Wants `fzf pandoc` (+ `yazi glow` if `CWS_INSTALL_YAZI`, + `curl` off macOS),
+3. **Prerequisites.** Wants `pandoc` (+ `curl` off macOS),
    Command Line Tools and Homebrew on macOS, and Claude Code. One confirmation, then:
    `xcode-select --install` (polls up to 30 min), Homebrew's installer (adds `brew shellenv` to
    `~/.zprofile`), `curl -fsSL https://claude.ai/install.sh | bash`, and packages via `brew` or
    `apt-get`/`dnf`/`pacman`/`zypper` (sudo when not root). Python is re-resolved and installed if
    missing.
 4. **Work root.** Creates the root, `_audit`, `_config`, `_daily`; seeds `_config/*.md`; renders
-   `CLAUDE.md` with `CONTEXT=$(<_config/context.md)`.
-5. **Claude config dirs** (§3.3): for each, **retention** and **hooks** (§3.4). Nothing is linked
+   `CLAUDE.md` with `CONTEXT=$(<_config/context.md)` and `APP_RULES` (`_config/app.md`, else
+   `config/apps/<CWS_APP>.md`, else empty).
+5. **Claude config dirs** (§3.3): for each, **retention**, and the hooks releases before 4.0
+   wrote (`claude-hook-*`, `claude-guard`) are taken out; the user's own stay. Nothing is linked
    between them and nobody is signed in: logins are the app's (T3 Code's providers, an IDE).
 6. **Commands.** Symlinks `claude-audit claude-search claude-sessions claude-md-email
-   claude-delete claude-hook-notfound claude-hook-vague claude-guard claude-retro claude-t3-sync
-   claude-area` into `~/.local/bin`; removes `claude-plan` and `claude-vscode` links into the
-   checkout (gone in 3.0.0 / 3.1.0).
-7. **VS Code.** Removes `claudeCode.claudeProcessWrapper` from the user `settings.json` when it
-   still names `~/.local/bin/claude-vscode` (macOS `~/Library/Application Support/Code/User`, WSL
-   `~/.vscode-server/data/Machine`, else `~/.config/Code/User`; a JSONC file naming it is
-   reported, not edited). Installs the extension when `code --list-extensions --show-versions`
-   differs from `VERSION` (§13.7).
-8. **Hooks.** No plugin and no skills since 3.0.0. With `CWS_HOOKS=1` the six
-   prompt-quality and guard entries are written into each config dir's `settings.json` (an older
-   group holding only our hook is brought up to date); off, ours are removed.
-9. **yazi** (if enabled). Renders `yazi.toml`, copies the glow styles, `md-email.css`,
-    `md2html.sh`; installs the `piper` plugin.
-10. **`~/.zshrc`.** A block between `# >>> claude-worksessions >>>` and `# <<< claude-worksessions <<<`
+   claude-retro claude-project claude-t3-sync claude-area claude-paseo` into `~/.local/bin`;
+   removes links into the checkout to commands that are gone (`claude-plan`, `claude-vscode`,
+   `claude-delete`, `claude-hook-notfound`, `claude-hook-vague`, `claude-guard`).
+7. **VS Code.** Removes `claudeCode.claudeProcessWrapper` when it still names the old
+   `claude-vscode`. The sidebar extension and the yazi extras are no longer installed; what an older
+   release installed is left in place.
+8. **`~/.zshrc`.** A block between `# >>> claude-worksessions >>>` and `# <<< claude-worksessions <<<`
     with `PATH=$HOME/.local/bin:$PATH` and `source <repo>/shell/worksessions.zsh`. Identical →
     "block up to date"; different → replaced; absent → appended. Warns about legacy lines.
-11. **Done.** Once a day, fetches tags and prints a notice when a newer release exists; warns if the
-    login shell isn't zsh.
+9. **Done.** Once a day, fetches tags and prints a notice when a newer release exists; says to run
+    `claude-project init` when there's no `projects.json`; warns if the login shell isn't zsh.
 
 **Rendering** (`render SRC DST`): replaces `{{KEY}}` (`[A-Z_]+`) from the environment. A missing
 key aborts that file and leaves the target untouched. Identical output → "unchanged"; otherwise
@@ -184,22 +178,7 @@ them made by releases before 3.1 (shared `projects`, `history.jsonl`, …) and `
 **Retention:** `cleanupPeriodDays` is set to 3650 where absent; a shorter explicit value is left
 and warned about.
 
-### 3.4 Hooks registered in every config dir's `settings.json`
-
-| Event | Matcher | Command | Timeout (s) |
-|---|---|---|---|
-| `PostToolUse` | `Bash\|mcp__.*` | `~/.local/bin/claude-hook-notfound` | 10 |
-| `PostToolUseFailure` | `Bash\|mcp__.*` | `~/.local/bin/claude-hook-notfound` | 10 |
-| `UserPromptSubmit` | — | `~/.local/bin/claude-hook-vague` | 10 |
-| `UserPromptSubmit` | — | `~/.local/bin/claude-guard prompt` | 30 |
-| `PreToolUse` | `Read\|Glob\|Grep\|WebFetch\|WebSearch\|Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.*` | `~/.local/bin/claude-guard tool` | 5 |
-| `Stop` | — | `~/.local/bin/claude-guard stop` | 20 |
-
-Added only when no hook in that event has the same `command`; the user's own hooks are kept. An
-existing group holding only our hook gets its matcher updated when it differs.
-Written atomically; invalid JSON is reported and left alone.
-
-### 3.5 `uninstall.sh`
+### 3.4 `uninstall.sh`
 
 Removes: the `~/.local/bin` links that point into the repo (old `claude-plan`/`claude-vscode`
 ones too); the `~/.zshrc` block (after a backup); the VS Code wrapper setting where it equals the
@@ -211,94 +190,43 @@ config, packages.
 
 ---
 
-## 4. Shell functions (`shell/worksessions.zsh`)
+## 4. claude-new (`shell/worksessions.zsh`)
 
 On sourcing: loads the config (§2.2); sets `CWS_PYTHON` (`/usr/bin/python3`, else `python3`),
-`CWS_CONFIG`, `CLAUDE_WORK_ROOT` (`CWS_WORK_ROOT` → `CLAUDE_WORK_ROOT` → `~/work_sessions`);
-resolves `CWS_CLAUDE_HOMES` (else `~/.claude-<p>` per old `CWS_PROFILES` name, else `~/.claude`);
-defaults `CWS_TICKET_EXAMPLE`, `CWS_TASK_TYPES`. It doesn't touch `CLAUDE_CONFIG_DIR` (before 3.1
-it exported the default profile's).
-
-### 4.1 `claude-new`
+`CWS_CONFIG`, `CLAUDE_WORK_ROOT` (`CWS_WORK_ROOT` → `CLAUDE_WORK_ROOT` → `~/work_sessions`),
+`CWS_CLAUDE_HOMES` (default `~/.claude`) and `CWS_TICKET_EXAMPLE`. It doesn't touch
+`CLAUDE_CONFIG_DIR`. `claude-new` is the only command it defines.
 
 **Options** (parsed while the argument starts with `-`):
 
 | Option | Effect |
 |---|---|
 | `-t/--ticket T` | ticket |
-| `-T/--type T` | task type |
-| `-g/--goal G`, `--done TEXT` | goal and done-when |
+| `-A/--project P` | project slug, passed to `claude-project pick --project` |
+| `-T/--type T` | records `task_type` (never asked) |
+| `-g/--goal G`, `--done TEXT` | goal (default: the name) and done-when |
 | `--path DIR` (repeatable) | a folder outside the request that is part of the work; must exist; stored absolute in `paths` |
-| `-n/--no-audit`, `-a/--audit` | audit off; don't ask |
-| `-A/--project P`, `-F/--front T` | `{project}`, `{type}` in `CWS_AFTER_NEW_CMD` (T3 sidebar placement) |
+| `-n/--no-audit`, `-a/--audit` | audit off; on (the default) |
 | `--prompt TEXT` | `{prompt}` in `CWS_OPEN_CMD` |
 | `--new` | no offer to continue in a recent folder on the ticket |
 | `-l/--list` | 15 newest request folders with `ticket type no-audit` |
-| `-h/--help` | usage |
+| `-F/--front` | refused: request types are gone |
 
-A first word shaped like a ticket (`^[A-Z][A-Z0-9]+-[0-9]+$`) is taken as the ticket when `-t` is
-absent. The rest is the name.
-
-**Prompts**, in order, each only when needed:
-
-1. `Session name:` (blank is an error).
-2. `Jira ticket (e.g. <example>, or Other):` — normalised by `_claude_new_ticket` (uppercased,
-   spaces removed; `OTHER`/`NONE`/`-` → `Other`; else must match the ticket regex). Loops on a
-   terminal; fails without one.
-3. Task type (no `-T`): the guess from `_cws_guess_type` and the list from `_cws_task_types`
-   (types used in past folders, newest first, then the seeds). Enter = guess, number = pick, `-` =
-   none, other text = literal. Without a terminal: the guess.
-4. `Goal — what should this session deliver? [name]:` and `Done when (Enter to skip):` (terminal
-   only, no `-g`). Blank goal = name.
-5. `Count it in the weekly review and daily recap? [Y/n]:` (terminal only, neither `-n` nor `-a`).
+A first word shaped like a ticket (`^[A-Z][A-Z0-9]+-[0-9]+$`) is the ticket when `-t` is absent.
+The rest is the name (asked when empty). On a terminal with no ticket it asks once; blank is
+`Other`; `_claude_new_ticket` normalises it (uppercased, spaces removed; `OTHER`/`NONE`/`-` →
+`Other`; else it must match the ticket regex, or `claude-new` fails).
 
 **Folder:** `$CLAUDE_WORK_ROOT/$(date +%Y/%m/%d/%H-%M-%S)_<slug>`. Slug: lowercase, non-`[a-z0-9]`
 → `-`, runs collapsed, trimmed, cut to 60, `session` if empty. An existing name gets `-2`, `-3`, …
 
-**`.session.json`** (§5.1) written with indent 2. Prints `→ <ticket> [<type>] <relpath>`, `cd`s
-in, runs `CWS_AFTER_NEW_CMD` (failure ignored), then `CWS_OPEN_CMD` (its status is `claude-new`'s;
-empty → prints the folder path). `_cws_run_template` replaces `{dir} {title} {prompt} {project}
-{type}` with `${(q)…}`-quoted values and `eval`s the result, so each value is one word and an
-empty one is `''`. Continuing in a recent folder runs `CWS_OPEN_CMD` only. `ended_at` is never
-written: nothing waits for the app. Removed in 3.1.0: `-p`, `-L`, `-c/--code`, `--cli`, `--t3`.
-
-`_cws_guess_type` substring rules: permission/access/rbac/grant/entitlement → `permissions`;
-error/fail/debug/broken/timeout/incident/outage → `job errors`; secret/security/vulnerab/gdpr/masking
-→ `security`; duplicat/quality/reconcil/mismatch → `data quality`; migrat/build/implement/design/
-setup/new → `new features`; doc/guide/runbook → `documentation`; investigat/analys/analyz/check/
-audit/why → `investigation`.
-
-### 4.2 `claude-resume [--] [claude args…]`
-
-A leading `--` is dropped. No remaining arguments → `--resume` (the picker). Runs
-`command claude "$@"` with the shell's own `CLAUDE_CONFIG_DIR`.
-
-### 4.3 `claude-type`
-
-- `claude-type` — prints the type and whether it's the session's or the folder's.
-- `claude-type TYPE` — sets `session_types[<id>]` for the current session. The id is
-  `_cws_session_id`: the most recently modified transcript under
-  `~/.claude-*/projects/<folder path with non-alphanumerics → ->/`. No transcript → folder default,
-  with a notice.
-- `claude-type --folder TYPE` — sets the folder's `task_type`.
-- `claude-type --backfill [--apply]` — guesses `task_type` for folders without one (fallback
-  `investigation`); writes only with `--apply`.
-
-The nearest `.session.json` is found by walking up from `$PWD` within the work root.
-
-### 4.4 `claude-goal ["GOAL"] [--done "TEXT"]`
-
-No arguments: prints goal and done-when. Otherwise appends `{goal, done_when, until}` to
-`goal_history`, sets the new values, clears `literal`/`targets`/`open` for every session in the
-folder's `.scope.json`, and appends a `goal` event to `.quality.jsonl`. See
-[guard LLD §14.2](guard/lld.md#142-claude-goal).
-
-### 4.5 Navigation
-
-- `ws [-o|-c|-y]` — lists `YYYY/MM/DD/*` folders newest first, picks with
-  `fzf --height=60% --reverse --preview "ls -la …"`, `cd`s in; `-o` opens in the OS file manager
-  (`open`, `explorer.exe` via `wslpath -w`, `xdg-open`), `-c` in VS Code, `-y` in yazi.
-- `y` — runs `yazi --cwd-file=<tmp>` and `cd`s to where yazi quit.
+**After writing `.session.json`** (§5.1): prints `→ <ticket> [<type>] <relpath>`, `cd`s in, runs
+`claude-project pick --dir <folder> [--project P]` when `claude-project` is on PATH (failure
+ignored), reads the project it wrote, then runs `CWS_OPEN_CMD` (`_cws_open_cmd`: the config's,
+else the `CWS_APP` preset; empty → prints the folder path). `_cws_run_template` replaces
+`{dir} {title} {prompt} {project}` with `${(q)…}`-quoted values and `eval`s the result, so each
+value is one word and an empty one is `''`. Continuing in a recent folder runs `CWS_OPEN_CMD`
+only. `ended_at` is never written: nothing waits for the app.
 
 ---
 
@@ -311,10 +239,12 @@ folder's `.scope.json`, and appends a `goal` event to `.quality.jsonl`. See
 | `name`, `slug` | `claude-new` | |
 | `profile` | `claude-new` before 3.1 | ignored since 3.1 (the app picks the login) |
 | `ticket` | `claude-new` | `PREFIX-123` or `Other` |
-| `task_type` | `claude-new`, `claude-type --folder`, sidebar | the folder default |
-| `session_types` | `claude-type`, sidebar | `{session id: type}`; wins over `task_type` |
-| `goal`, `done_when`, `goal_history` | `claude-new`, `claude-goal` | read by `claude-guard` |
-| `paths` | `claude-new --path`, `claude-goal --path` | folders in the request's scope for `claude-guard` |
+| `project` | `claude-project` | a slug, resolved through aliases (`CA.project_of`); `ad-hoc` (before 4.0) resolves through `ad-hoc/<front>` |
+| `front` | `claude-area` before 4.0 | read only to resolve an old `ad-hoc` request; `claude-project set` removes it |
+| `task_type`, `session_types` | `claude-new -T`; `claude-type` before 4.0 | the audit's `task_type` column; `session_types` wins |
+| `goal`, `done_when` | `claude-new` | the kickoff prompt |
+| `paths` | `claude-new --path` | folders outside the request that are part of the work |
+| `waiting`, `goal_history` | `claude-wait`, `claude-goal` before 4.0 | no longer read |
 | `audit` | `claude-new` | only literal `false` excludes |
 | `started_at`, `ended_at` | `claude-new` | UTC; `ended_at` stays `null` for `-c` |
 | `host`, `path` | `claude-new` | |
@@ -332,7 +262,7 @@ folder's `.scope.json`, and appends a `goal` event to `.quality.jsonl`. See
 | `review/proposals_<monday>.json`, `review/decisions_<monday>.json` | §6.7 |
 | `claude-audit_<label>_<view>.csv` (+ `_breakdown.csv`) | §6.2 |
 | `quality/<from>_<to>_retro.md`, `quality/history.json`, `quality/judged.json` | §10 |
-| `guard/judge.jsonl`, `guard/reviews.jsonl` | [guard LLD §10a](guard/lld.md#10a-judge-journal-and-review) |
+| `projects/merge-*.jsonl`, `projects/backfill-*.jsonl` | one line per changed request: `{folder, project, front}` before the change, for `claude-project undo` |
 
 ### 5.3 Transcript fields used
 
@@ -488,36 +418,16 @@ through `moved_path` (else the project folder name); sorted newest first.
 **Request folder** (`request_dir`): nearest `.session.json` above cwd within the root → the
 `YYYY/MM/DD/<name>` folder containing cwd → `session-folders.json` → none.
 
-**JSON** (`as_json`), consumed by the sidebar:
+**JSON** (`as_json`), consumed by `claude-retro`:
 
 ```
 { work_root,
-  sessions: [{ id, mtime, cwd, in_work_root, title, last_prompt, first_prompt|null, started|null,
-               written:[abs], request: null | {path, name, started, ticket, task_type,
-               files:[rel], files_truncated}, audited, artifacts:[abs],
-               deletable:{ok, why:[], blocked:[]} }],
-  requests: [{ path, name, started, ticket, task_type, files, files_truncated, mtime }] }
+  sessions: [{ id, mtime, cwd, config_dir, in_work_root, title, last_prompt, first_prompt|null,
+               started|null, request: null | {path, name, started, ticket, task_type} }] }
 ```
 
-- `title`/`last_prompt` from the transcript's tail (last 512 KiB; whole file if either is missing);
-  `started` from the first timestamp in the first 200 lines.
-- `files` (`folder_files`): sorted walk, hidden names and `node_modules __pycache__ venv .venv .git`
-  skipped, capped at 500 (`files_truncated`).
-- `written` (`written_files`): Write/Edit/MultiEdit `file_path` and NotebookEdit `notebook_path`,
-  parsed incrementally from a cached byte offset (`<CWS_CACHE_DIR|XDG_CACHE_HOME|~/.cache>/
-  claude-worksessions/written.json`), then mapped through moves and filtered to existing files
-  outside `~/.claude*`.
-- `requests` (`idle_requests`): folders matching `YYYY/MM/DD/*/.session.json` that no listed session
-  with a prompt belongs to; `mtime` = newest of the metadata and its files.
-
-**Value check** (`value_check`, used by `claude-delete` and the sidebar):
-- `audited` = the folder's `audit` flag and not in `no-audit.txt`;
-- `artifacts` = existing written files + the request's files when it's the request's only session;
-- `why` (grounds): `no artifacts`, `kept out of the review (-n)`;
-- `blocked`: `booked in the weekly review` (id found in the ledger text), `open in a running Claude
-  session` (`<cfg>/sessions/*.json` with a live pid, or a UUID on a `claude` command line from
-  `ps`), `active in the last two minutes`, `it has artifacts and counts in the review`;
-- `ok` = grounds and no blocks.
+`title`/`last_prompt` come from the transcript's tail (last 512 KiB; the whole file if either is
+missing); `started` from the first timestamp in the first 200 lines.
 
 ---
 
@@ -559,38 +469,38 @@ local ranking.
 and `cd <folder> && [CLAUDE_CONFIG_DIR=<home>] claude --resume <id>`: the home its transcript is in
 (`home_of`), named only when it isn't what a bare `claude` uses (`resume_config_dir`). On a
 terminal (no `--no-pick`) it offers to resume one (`os.execvp("claude", …)` with that
-`CLAUDE_CONFIG_DIR`), or, when `CWS_OPEN_CMD` opens in T3 (or `--t3`), opens its T3 thread. CSV columns:
-rank, level, score, session_id, start, end, worked, task, ticket, title, folder, why, snippet,
+`CLAUDE_CONFIG_DIR`), or, when `CWS_OPEN_CMD` opens in T3 (or rank, level, score, session_id, start, end, worked, task, ticket, title, folder, why, snippet,
 resume.
 
 ---
 
-## 9. claude-delete
+## 9. claude-project
 
-**CLI:** `claude-delete ID [--yes] [--check] [--json]`, `--list [--json]`, `--restore ID`,
-`--purge ID`, `--empty`. `ID` is a unique prefix (`find`).
+**Registry** (`CA.load_projects`): `_config/projects.json`, `{version, fallback, projects: [{slug,
+title, aliases, active, section, merged_into?}]}`; a missing or malformed file reads as an empty
+list. `CA.project_index` maps every slug and alias (lower-cased) to its entry, retired entries
+first so a merged slug resolves to the project it went into. `CA.project_of(meta)` resolves a
+`.session.json`; `ad-hoc` resolves through `ad-hoc/<front>`.
 
-**Flow:** header → if `deletable.ok` is false, "Can't delete it: …", exit 1 → "It may go: …" and
-`impact()` (can't be resumed or found; review impact; produced files stay, up to 6 listed; the
-request folder goes when empty; restorable) → `--check` stops → confirm (`y`/`yes`; no TTY without
-`--yes` refuses) → `delete()`.
+**Checks on `add`**: `TITLE_RE` = `^[A-Za-z][A-Za-z0-9 &/\-]{2,39}$`; `slugify` (the "ad hoc"
+spellings → `adhoc`, non-alphanumerics → `-`, cut to 40) must not be in the index; `near`
+compares `normal` forms (lower-case, "ad hoc" → `adhoc`, non-alphanumerics dropped, a trailing `s`
+dropped when longer than 3) of every title, slug and alias: equal, or `SequenceMatcher` ratio
+≥ 0.85 when longer than 4, stops unless `--force`; active count < `CWS_PROJECTS_MAX`.
 
-**`delete()`** moves `leftovers(sid)` from every Claude config dir — `projects/*/<sid>.jsonl`,
-`projects/*/<sid>/`, `file-history/<sid>`, `session-env/<sid>` (de-duplicated by real path) — plus
-the request folder when `empty_request` (no visible files, only session, strictly inside the root),
-then removes the session's pin. Files the session wrote are never touched.
+**set** writes `project`, drops `front`, records the ticket's project in
+`~/.local/share/claude-worksessions/ticket-projects.json` (local: reading every `.session.json`
+through a synced folder is slow), and runs `CWS_PLACE_CMD` with `{dir} {project} {title}`; a
+non-zero exit is reported on stderr.
 
-**Bin** (`CWS_TRASH_DIR`, else `$XDG_DATA_HOME|~/.local/share/claude-worksessions/trash`):
+**pick**: no list → nothing. Otherwise `--project`, else the ticket's last active project, else
+`from_model`: `CA.llm` with the active projects (fallback excluded) as `slug: title` lines and the
+request's name, goal and ticket; the first word of the answer that is an active slug wins; any
+failure is no answer. No answer → the fallback, with a hint to `add`. Never raises.
 
-```
-<bin>/<YYYYmmdd-HHMMSS>_<id8>[-<hex4>]/manifest.json
-<bin>/.../items/<i>_<basename>
-manifest: {id, title, request, request_path, ticket, last_activity, deleted_at,
-           items:[{from, name}]}
-```
-
-`restore` refuses (moves nothing) if any original path exists, else moves every item back and
-removes the bin folder. `--purge`/`--empty` delete for good after confirmation.
+**merge / backfill** go through `apply_moves`, which logs each folder's old `project` and `front` to
+`_audit/projects/` before writing; `undo` writes them back. `merge` also turns FROM inactive with
+`merged_into`, moves its slug and aliases to INTO's aliases, and moves the fallback when FROM was it.
 
 ---
 
@@ -627,32 +537,28 @@ prompt-caused verdicts count; `per_100_prompts` = caused / prompts × 100.
 
 ---
 
-## 11. Hooks and claude-guard
+## 11. App adapters
 
-All hooks read the hook payload on stdin, write JSON or nothing, and exit 0 (fail open).
+**T3 Code** (`claude-t3-sync`, `claude-area`). `claude-t3-sync` is unchanged apart from the kickoff
+(now `CA.kickoff_prompt`) and titles (`CA.thread_title`: `TICKET · name`). `claude-area --dir D
+SLUG`: `group_of(project)` is its alias `ad-hoc/<type>` when it has one (so pre-4.0 headings keep
+their git dir), else `sessions/<slug>`; `ensure_gitdir` makes `<CWS_AREAS_DIR>/<group with / →
+-->.git` (bare-initialised, `core.bare false`, remote `https://sessions.invalid/<group>.git`, an
+`info/exclude` of noisy files); `ensure_anchor` adds an empty project under
+`<CWS_AREAS_DIR>/anchors/` to T3 once, titled by the project, so the heading shows with a single
+request; the request's `.git` becomes `gitdir: <that dir>` (written atomically). A real `.git`
+directory or a pointer elsewhere is refused. It never writes `.session.json`.
 
-### 11.1 `claude-hook-vague` (`UserPromptSubmit`)
-
-Counts prompts per session in `<tmp>/claude-hook-vague-<id>.count` and only speaks on the first two.
-Vague = 3–40 words, matches `ACTION` (check, fix, investigate, create, update, delete, grant, …),
-not a confirmation or slash command, and no `ANCHOR` (quote, backtick, path, URL, ticket, dotted,
-snake_case or dashed name, environment word, file extension, 3+ digit number). Output:
-`additionalContext` asking Claude to ask one or two questions unless the context already answers them.
-
-### 11.2 `claude-hook-notfound` (`PostToolUse`, `PostToolUseFailure`; `Bash|mcp__.*`)
-
-Scans the tool response (for a Bash call, only `stderr`), `error` and `tool_output` for
-`TABLE_OR_VIEW_NOT_FOUND`, `SCHEMA_NOT_FOUND`, `CATALOG_NOT_FOUND`, `VOLUME_NOT_FOUND`,
-`FUNCTION_NOT_FOUND`, `PRINCIPAL_DOES_NOT_EXIST`, `RESOURCE_DOES_NOT_EXIST`, `ResourceNotFound`,
-`ResourceGroupNotFound`, `ContainerNotFound`, `BlobNotFound`, `PathNotFound`, `\bdoes not exist\b`.
-At most 3 per session (`<tmp>/claude-hook-notfound-<id>.count`). Quotes the error line (≤ 160 chars)
-in `additionalContext`: confirm the name and environment with the user before hunting for
-alternatives.
-
-### 11.3 `claude-guard` (`UserPromptSubmit`, `PreToolUse`, `Stop`)
-
-Scope, pivot and loop checks with an isolated judge, shadow and enforce modes, a per-folder log and
-a central journal. Fully specified in the [claude-guard LLD](guard/lld.md).
+**Paseo** (`claude-paseo`). Every call is `<paseo> … --json`; an `error` object, a non-zero exit or
+unparsable output stops it (`DAEMON_NOT_RUNNING` says how to start it). `ensure_project`: the id
+remembered in `<CWS_PASEO_DIR|~/.local/share/claude-worksessions>/paseo/paseo.json`, else a
+project whose path is the anchor folder `paseo/<slug>`, else `project create` on it; renamed to
+the title when it differs. `open_request`: the workspace whose `cwd` is the folder's real path,
+else `workspace create --isolation local --path D --title T [--project ID]` (project: the
+request's, else the fallback, else none); then `run --no-wait --workspace W --title T --provider
+<CWS_PASEO_PROVIDER|claude> <prompt or kickoff>` when a prompt is given or the workspace is new;
+then `open -a Paseo` on macOS. `place` only reports a workspace under another project.
+`resume`: `import ID --provider P --cwd D`.
 
 ---
 
@@ -661,7 +567,7 @@ a central journal. Fully specified in the [claude-guard LLD](guard/lld.md).
 ### 12.1 `claude-md-email`
 
 `claude-md-email FILE [--open | --html OUT]`. `pandoc FILE -f gfm -t html5` (a fragment); the CSS
-at `<repo>/yazi/md-email.css` is parsed (simple tag selectors only) and inlined onto every element
+at `<repo>/templates/md-email.css` is parsed (simple tag selectors only) and inlined onto every element
 (Outlook drops `<style>` on paste), wrapped in a `<div>` with the body rule minus margin and
 max-width. Clipboard: macOS via JXA (`NSPasteboardTypeHTML` + the Markdown as plain text); WSL via
 `powershell.exe Set-Clipboard -AsHtml`; Linux via `wl-copy --type text/html` or `xclip -t text/html`.
@@ -671,113 +577,9 @@ fragment to stdout.
 Stylesheet: Calibri/Arial 11pt black; h1–h3 16/14/12pt; tables collapsed, 1px #999 borders, header
 background #e8eef7; code Consolas 10pt on #f3f3f3.
 
-### 12.2 yazi
-
-`yazi.toml` (rendered) adds a Markdown preview with glow (via the `piper` plugin), `Enter` on `.md`
-→ `md2html.sh` (`pandoc -s` with `md-email.css` as a `<style>` block, opened in the browser), and
-Glow / Glow (light) openers.
-
 ---
 
-## 13. VS Code extension (`vscode/`)
-
-### 13.1 Manifest
-
-`jviegas6.claude-worksessions`, `engines.vscode ^1.93.0`, activation `onStartupFinished`. One
-activity-bar container `claudeWorksessions` (icon `history`) with a webview `claudeWorksessions.search`
-and a tree `claudeWorksessions.sessions`.
-
-### 13.2 Data and refresh
-
-`loadData()` runs `<sessionsCommand> -a --json` (`execFile`, 64 MB buffer). `sessionsCommand` is the
-`claudeWorksessions.sessionsCommand` setting or `~/.local/bin/claude-sessions`; sibling tools
-(`claude-search`, `claude-delete`, `claude-md-email`) are resolved from the same folder. `refresh()`
-coalesces concurrent calls, reloads pins, relinks tabs and re-renders.
-
-Triggers: the Refresh command; setting changes; file watchers (debounced 1 500 ms) on
-each `CWS_CLAUDE_HOMES` dir's `projects/**/*.jsonl` (real paths, deduplicated) and `<work root>/[0-9]*/*/*/*/**`; a bin watcher on
-`*/manifest.json` (re-render only); a pins watcher on `_config/pinned.json` (reload pins); after
-set-type, delete, restore, purge.
-
-### 13.3 State
-
-`globalState`: `grouping` (`day`), `sort` (`activity`), `filters`
-(`{day:{preset:"any"}, tickets:[], artifacts:"any"}`). `workspaceState`: `tabs`
-(`{terminal name: session id}`, relinked by name after reload). In memory: the search text,
-pins, pending tabs (new requests and new sessions waiting for their transcript), desired tab
-names. Context keys `claudeWorksessions.filtered` / `filtering` drive the toolbar icons.
-
-### 13.4 Tree model (`model.js`)
-
-- **Visibility** (`visible`): in the work root or with a request; non-empty unless
-  `showEmptySessions`; matches the search; passes the filters.
-- **Requests** (`requests`): visible sessions grouped by request path (sessions without one share
-  a "Work root" pseudo-request); plus session-less `requests` from the JSON that match and pass
-  (tested as pseudo-sessions whose files are their artifacts). `mtime` = newest session, `started`
-  = request start → oldest session → `mtime`.
-- **Groupings**: `day` (by the `YYYY/MM/DD` path; days always newest first; `(work root)` and
-  `(elsewhere)` last), `ticket` (`(no ticket)`), `recent` (flat sessions). A **Pinned** group comes
-  first when anything pinned is visible, then an **Active** group (`active`) of the visible
-  sessions `claude-sessions` marks `active` (a live Claude process has them open).
-- **Sorts**: `activity` (mtime), `started`, `name` (locale, numeric).
-- **Search** (`matches`): every word must appear in the session's title, prompts, id, or its
-  request's name, ticket, type, path or file names.
-- **Files** (`shownFiles`): narrowed only by words that match nothing but file names; the label
-  shows `shown of total` when narrowed, and the size (`request.size`, or the sum of the listed
-  files when narrowed). `fileChildren` builds one folder level at a time.
-- **Filters** (`passes`): day presets (today, yesterday, last 7 days, this/last week, this month, a
-  date; a session is on a day it was active), tickets (including `(no ticket)`), artifacts
-  (with/without).
-- **Pins**: `<work root>/_config/pinned.json`, `{sessions:{id:t}, requests:{relpath:t}}`.
-- **Deleted**: the bin's manifests matching the search; hidden while filters are on.
-
-Node kinds: `pinned`, `group`, `request`, `session`, `files`, `dir`, `file`, `deleted`,
-`deletedSession`. Item ids embed the grouping and search text so expansion state resets when they
-change.
-
-### 13.5 Commands
-
-| Command | Action |
-|---|---|
-| New request | pending tab running `claude-new` in the work root |
-| Open (session click) | focus its tab, else `[CLAUDE_CONFIG_DIR=<config_dir>] claude-resume --resume <id>` in its cwd (`config_dir` from `claude-sessions`) |
-| New session in this request | pending tab running `claude` in the folder (the terminal's login) |
-| Search… / with Claude… | `claude-search <q> --csv - --no-pick --limit 25 [--ai]` → quick pick |
-| Audit… | period and view → `claude-audit …` in a terminal |
-| Recent sessions… | quick pick of visible sessions |
-| Set task type… | writes `.session.json` directly (`M.setTaskType`) for a request or a session |
-| Go to request… | open in a new window, reveal, or new session |
-| Run skill… | skills from each `CWS_CLAUDE_HOMES` dir's `skills`; `claude-new --prompt '/<skill>' '<name>'` |
-| Resume session by id… | `claude-resume --resume <id>` |
-| Filter… / Clear filters / Sort… / Change grouping / Refresh / Clear search / Focus search | view state |
-| Pin / Unpin | toggle in `pinned.json` |
-| Reveal / Reveal in Finder / Open in a new window / Copy session id / Copy path / Open file | as named; Markdown opens in the preview |
-| Copy for email | `claude-md-email <file>` (from the sidebar, editor, preview or Explorer; saves first) |
-| Delete session… | `claude-delete <id> --json` → modal with the impact → `--yes`; closes the tab |
-| Restore / Delete for good… / Empty the bin… | `claude-delete --restore / --purge --yes / --empty --yes` |
-
-Terminals open in the editor area, named `TICKET · title` once the session is known.
-
-### 13.6 Search box (webview)
-
-One input with a strict CSP. Typing filters the tree; Enter runs Search; Escape clears. The text is
-kept in the webview state and re-applied on reload. The hint shows `<shown> of <total> sessions`.
-
-### 13.7 Packaging
-
-`package_vsix.py OUT.vsix` zips `[Content_Types].xml`, `extension.vsixmanifest` and
-`extension/{package.json, extension.js, model.js}` with the version taken from `VERSION` (the repo's
-`package.json` says `0.0.0`). `install.sh` installs it with `code --install-extension --force` when the
-installed version differs.
-
-### 13.8 Settings
-
-`claudeWorksessions.sessionsCommand` (empty = `~/.local/bin/claude-sessions`),
-`claudeWorksessions.showEmptySessions` (false).
-
----
-
-## 14. Skills
+## 13. Skills
 
 None ship with this package since 3.0.0; install them separately (e.g. with Skillshare). Their
 contract with the commands:
@@ -791,7 +593,7 @@ contract with the commands:
 
 ---
 
-## 15. Known limitations
+## 14. Known limitations
 
 From reading the code; each is a candidate for an issue.
 
@@ -801,16 +603,12 @@ From reading the code; each is a candidate for an issue.
    lets `CWS_*` environment variables win; `docs/configuration.md` describes only the latter.
 2. A value containing `"` is written escaped by the installer (`cws_set`) but cut at the first quote
    by the loaders.
-3. `ws`: the fzf preview uses the work root unquoted, which breaks on paths with spaces (e.g. a WSL
-   `OneDrive - <org>` path); with no request folders the glob errors.
-4. `claude-type` identifies "this session" as the folder's most recently modified transcript; two
-   concurrent sessions in one folder can be mislabelled.
 5. `ended_at` is never written: nothing waits for the app `CWS_OPEN_CMD` opens.
 6. Stale references: `folder-layout.md` and `context.example.md` say `CLAUDE.md` imports
    `context.md` (it inlines it).
 7. `--no-brew` doesn't stop the Command Line Tools, Homebrew or Claude Code installs; `--yes` on a
    first run leaves the example `CWS_CLAUDE_HOMES`.
-8. Rendered files (`CLAUDE.md`, skills, yazi) lag the repo until `install.sh` runs.
+8. Rendered files (`CLAUDE.md`) lag the repo until `install.sh` runs.
 
 **claude-audit**
 
@@ -827,49 +625,32 @@ From reading the code; each is a candidate for an issue.
 
 **Other commands**
 
-16. `claude-sessions`: "booked in the review" is a substring search of the ledger text;
-    `running_sessions` accepts any UUID on a `claude` command line.
 17. `claude-search`: three `EXPAND` keys can never match (they're looked up by stem: "firewall" →
     "fw", "access" → "acces", "billing" → "bill"); snippets miss synonym-mapped words (an xfail
     test); a lowercase `word-123` in a query counts as a ticket; the index path ignores
     `CWS_CACHE_DIR`.
-18. `claude-delete`: an "empty" request folder can still hold hidden files, which move with it;
-    restore isn't transactional if a move fails midway.
 19. `claude-retro`: `ASKS` includes "or", so most trailing questions with "or" count.
 20. `claude-md-email`: a self-closing tag with no CSS rule is rewritten with a doubled slash
     (`<br />` → `<br //>`); only simple tag selectors are supported.
-21. `claude-new` runs `CWS_OPEN_CMD` / `CWS_AFTER_NEW_CMD` with `eval`: the templates are your
-    own config, trusted like a shell alias.
-22. Hooks: counter files in the temp dir are never cleaned; `claude-hook-vague` counts confirmations
-    and slash commands towards its two prompts; `does not exist` in a non-Bash tool's normal output
-    still triggers `claude-hook-notfound`.
-
-**VS Code extension**
-
-23. Watchers are bound to the configured work root and Claude config dirs at activation.
-24. Tabs are renamed only when active; relinking after reload is by terminal name.
-25. Set task type writes `.session.json` itself (not atomic, no trailing newline) instead of calling
-    `claude-type`.
-26. "Last week" and the date prompts default from UTC dates while day filters use local time.
-27. The Recent grouping and the hint counts leave out session-less requests; the Deleted group hides
-    under filters.
-28. The packager ships a fixed list of files; a new source file must be added to it.
-
-claude-guard's own limitations: [guard LLD §20](guard/lld.md#20-known-limitations).
+21. `claude-new` runs `CWS_OPEN_CMD` with `eval`, and the Python commands run `CWS_PLACE_CMD`,
+    `CWS_RESUME_CMD` and `CWS_LLM_CMD` through `/bin/sh` or `shlex`: the templates are your own
+    config, trusted like a shell alias.
+22. Only Claude Code transcripts are read: a session another provider's CLI records elsewhere is
+    invisible to the audit and search until a reader for its format is added.
+23. Paseo's CLI can't move a workspace, and `paseo run --title` didn't set a title in 0.18.1.
 
 ---
 
-## 16. CI, release and tests
+## 15. CI, release and tests
 
 **`tests.yml`** (pull requests and pushes to `main`):
 
 - `test`: Ubuntu and macOS, Python 3.12, zsh on Linux, `pytest`. `pyproject.toml` measures
-  coverage of `bin/*` and `vscode/*.py` and fails under 95 %. Shell code is tested by running it
-  (`zsh -fc`) against a temporary HOME with stubs; the extension by `node --test` against a fake
-  `vscode` module.
+  coverage of `bin/*` and fails under 95 %. Shell code is tested by running it (`zsh -fc`)
+  against a temporary HOME with stubs; the adapters against stub `t3` and `paseo` commands.
 - `install-linux`: a real `install.sh --yes` on a clean Ubuntu (Homebrew removed so apt is used),
-  then in a login zsh: `claude-new -L`, `claude-resume -h`, the Python commands' `--help`, `fzf
-  pandoc claude` on PATH, the `.zshrc` block and `CLAUDE.md` present; re-run must print
+  then in a login zsh: `claude-new -h` and `-l`, the Python commands' `--help`, `pandoc claude` on
+  PATH, the `.zshrc` block and `CLAUDE.md` present; re-run must print
   "block up to date".
 
 **`release.yml`** (push to `main` touching `VERSION`): reads `VERSION`; if the tag exists, stops;
@@ -880,17 +661,17 @@ extracts the `## [<version>]` section of `CHANGELOG.md` (fails if empty); create
 patch = fixes); every change through a pull request; bump `VERSION` and add the changelog section on
 the branch; merging releases.
 
-**Tests** (≈ 330 pytest + ≈ 37 node):
+**Tests** (≈ 395 pytest):
 
 | File | Covers |
 |---|---|
-| `test_audit_core.py`, `test_audit_report.py` | config, transcripts, attribution, worked time, activity, ledger, subjects, links, tasks, every view, CSV, clipboard, propose/apply, reconcile |
-| `test_sessions.py` | rows, moves, tail reading, request folders, JSON, files, written-files cache, idle requests |
-| `test_search.py` | terms, keys, extraction, index cache, booking, ranking levels, ticket tiers, `--ai`, CSV, resume |
-| `test_delete.py` | value check, running sessions, find, impact, leftovers, bin round trip, restore refusal, CLI |
-| `test_quality.py` | hooks, `claude-retro` signals, judging, report, history |
-| `test_guard.py` | [guard LLD §18](guard/lld.md#18-tests) |
+| `test_audit_core.py`, `test_audit_report.py` | config, app templates, the model command, transcripts, attribution, worked time, activity, ledger, subjects, links, tasks, every view, CSV, clipboard, propose/apply, reconcile, the weekly report |
+| `test_project.py` | the list, every check on `add`, rename, retire, set, pick (hint, ticket, model, fallback), merge, backfill, undo, old ad-hoc aliases |
+| `test_area.py`, `test_t3_sync.py` | the T3 adapter: headings, pointers, anchors; the sync, open, threads, kickoff |
+| `test_paseo.py` | the Paseo adapter against a fake `paseo` |
+| `test_sessions.py` | rows, moves, tail reading, request folders, JSON |
+| `test_search.py` | terms, keys, extraction, index cache, booking, ranking levels, ticket tiers, `--ai`, CSV, resume through the app |
+| `test_quality.py` | `claude-retro` signals, judging, report, history |
 | `test_md_email.py` | CSS parsing, inlining, rendering, clipboard per OS |
-| `test_shell.py` | `claude-new` (open/after-new templates, removed options), `claude-resume`, `claude-type`, `claude-goal`, install and uninstall (hooks, old wrapper, extension, Claude config dirs) |
-| `test_vscode.py` + `vscode/test/*.js` | the extension model and UI, packaging |
+| `test_shell.py` | `claude-new` (ticket prompt, project pick, open templates, removed options), install and uninstall |
 | `test_smoke.py` | the Python scripts load as modules |

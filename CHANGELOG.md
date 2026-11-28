@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [4.0.0] — 2026-11-28
+
+**Upgrading needs action**: run `claude-project init` (it shows a first project list from your
+`CWS_PROJECTS` and `CWS_TYPES`), then `claude-project init --apply`; replace `CWS_PROFILES`
+with `CWS_CLAUDE_HOMES`; drop `CWS_AFTER_NEW_CMD`. `CWS_OPEN="t3"` keeps working as `CWS_APP="t3"`.
 
 - **One label per request: its project.** `claude-project` keeps the list in
   `_config/projects.json` and is the only thing that writes it. `add` checks every new title: 3–40

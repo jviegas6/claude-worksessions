@@ -33,62 +33,74 @@ just as well — re-run `install.sh` afterwards so `CLAUDE.md` catches up.
 | `CWS_ADR_REGISTER` | `_config/adr-register.md` | the Markdown table of ADRs (with a Status column) whose undecided rows are "decisions pending" |
 | `CWS_TICKET_EXAMPLE` | `PROJ-123` | prompts and help text; any `PREFIX-123` or `Other` is accepted |
 | `CWS_JIRA_CLOUD_ID` | — | the weekly review's Jira query (Atlassian MCP `getAccessibleAtlassianResources` gives it) |
-| `CWS_CLAUDE_HOMES` | `~/.claude` | the Claude config dirs whose transcripts `claude-audit`, `claude-search`, `claude-sessions` and the sidebar read, space-separated; see [below](#claude-config-dirs) |
-| `CWS_TASK_TYPES` | permissions, job errors, … | seed list of task types; the ones you have used are suggested first |
-| `CWS_GUARD_MODE` | `off` | [`claude-guard`](commands.md#claude-guard): `off`, `shadow` (log only), `warn` (log and show a notice) or `enforce` (block) |
-| `CWS_GUARD_MAX_EXTENSIONS` | `2` | how many times a session's goal can be widened before the next widening counts as a new objective |
-| `CWS_GUARD_MODEL` | `haiku` | the model of the guard's judge |
-| `CWS_GUARD_CONFIG_DIR` | — (the session's own) | the Claude config dir the guard's judge runs with — its login or gateway, and its cost |
-| `CWS_GUARD_JUDGE_TIMEOUT` | `25` | seconds to wait for the judge in `enforce` before letting the prompt through |
-| `CWS_GUARD_IGNORE_NAMES` | — | first parts of dotted names that are code, not data, in your commands (SDK objects), space-separated |
-| `CWS_OPEN_CMD` | T3 Code | how `claude-new` opens a request: one command; see [below](#how-a-request-opens) |
-| `CWS_AFTER_NEW_CMD` | `claude-area …` | what `claude-new` runs once the folder exists, before opening it |
-| `CWS_T3_BIN` | `t3` on PATH, else `~/.t3/bin/t3` | T3 Code's command, for `claude-t3-sync` |
+| `CWS_CLAUDE_HOMES` | `~/.claude` | the Claude config dirs whose transcripts `claude-audit`, `claude-search`, `claude-sessions` and `claude-retro` read, space-separated; see [below](#claude-config-dirs) |
+| `CWS_LLM_CMD` | `claude -p --model haiku --no-session-persistence` | every model call: prompt on stdin, answer on stdout; see [below](#the-model) |
+| `CWS_PROJECTS_MAX` | `20` | `claude-project add` stops above this many active projects |
+| `CWS_PICK_TIMEOUT` | `30` | seconds `claude-project pick` waits for the model; after that, the fallback project |
+| `CWS_APP` | — | `t3` or `paseo`: presets the three templates below; see [below](#the-app) |
+| `CWS_OPEN_CMD` | the app's | how `claude-new` opens a request |
+| `CWS_PLACE_CMD` | the app's | how a request is put under its project's heading in the app |
+| `CWS_RESUME_CMD` | the app's | how `claude-search` opens a past session |
+| `CWS_T3_BIN` | `t3` on PATH, else `~/.t3/bin/t3` | T3 Code's command, for `claude-t3-sync` and `claude-area` |
 | `CWS_T3_PROVIDER`, `CWS_T3_MODEL` | the thread you used last in T3 | the provider instance id (T3's `providerInstances`, e.g. `claudeAgent`) and model of a thread `claude-t3-sync` starts in a project with no default model; T3 refuses one without them. Used only when both are set |
-| `CWS_PROJECTS` | empty | big projects, each with its own heading in T3; see [`claude-area`](commands.md#claude-area) |
-| `CWS_TYPES` | empty (off) | the types of request, e.g. `data access investigation`; the last is the fallback |
-| `CWS_AREAS_DIR` | `~/.local/share/claude-worksessions/areas` | where the areas' git data lives; keep it outside the synced work root |
-| `CWS_AREA_MODEL` | `haiku` | the model `claude-area --pick` asks |
-| `CWS_AREA_TIMEOUT` | `20` | seconds to wait for it; after that the request stays ungrouped |
-| `CWS_T3_IDLE_DAYS` | `14` | `claude-t3-sync` removes a request's T3 project after this many idle days, if it has no threads and isn't waiting on anyone |
-| `CWS_INSTALL_YAZI` | `1` | install yazi, glow, pandoc and the Markdown extras |
+| `CWS_T3_IDLE_DAYS` | `14` | `claude-t3-sync` removes a request's T3 project after this many idle days, if it has no threads |
+| `CWS_AREAS_DIR` | `~/.local/share/claude-worksessions/areas` | where the T3 headings' git data lives; keep it outside the synced work root |
+| `CWS_PASEO_BIN` | `paseo` on PATH, else the one in `/Applications/Paseo.app` | Paseo's CLI, for `claude-paseo` |
+| `CWS_PASEO_PROVIDER` | `claude` | the provider, or `provider/model`, of an agent `claude-paseo` starts |
+| `CWS_PROJECTS`, `CWS_TYPES` | empty | read only by `claude-project init`, to seed a first list from a config before 4.0 |
 
 Changing a value: edit the file, open a new terminal. Re-run `install.sh` when you
 changed the work root or the Claude config dirs — the work root's `CLAUDE.md` is rendered from them. Org,
 role, time zone, ticket example and Jira id are read by your skills at run time, so a new
 session is enough.
 
-## How a request opens
+## The app
 
-`claude-new` makes the folder and its `.session.json`, then runs two command templates:
+Nothing in the commands knows an app. Three templates connect them to one:
 
-| key | runs | default |
+| key | runs | placeholders |
 |---|---|---|
-| `CWS_AFTER_NEW_CMD` | once the folder exists (T3's sidebar grouping, before T3 first sees it) | `claude-area --dir {dir} --pick {project} --type {type}` |
-| `CWS_OPEN_CMD` | to open it | `claude-t3-sync --open {dir} --prompt {prompt}` |
+| `CWS_OPEN_CMD` | `claude-new`, to open a new request | `{dir}` `{title}` `{prompt}` `{project}` |
+| `CWS_PLACE_CMD` | `claude-project set` / `pick`, to put it under its project's heading | `{dir}` `{project}` `{title}` |
+| `CWS_RESUME_CMD` | `claude-search`, to open a session you picked | `{session}` `{dir}` |
 
-`{dir}`, `{title}` (the request name), `{prompt}` (`--prompt`), `{project}` (`-A`) and `{type}`
-(`-F`) are replaced by their values, shell-quoted, so each stays one argument whatever it holds.
-An empty `CWS_OPEN_CMD` makes `claude-new` print the folder's path; an empty
-`CWS_AFTER_NEW_CMD` runs nothing. Moving to another app is a line, not code:
+Each placeholder is replaced by its value, shell-quoted, so it stays one argument whatever it
+holds. `CWS_APP` fills in whichever template isn't set:
+
+| `CWS_APP` | `CWS_OPEN_CMD` | `CWS_PLACE_CMD` | `CWS_RESUME_CMD` |
+|---|---|---|---|
+| `t3` | `claude-t3-sync --open {dir} --prompt {prompt}` | `claude-area --dir {dir} {project}` | `claude-t3-sync --thread {session} --fallback {dir}` |
+| `paseo` | `claude-paseo --open {dir} --prompt {prompt}` | `claude-paseo --place {dir}` | `claude-paseo --resume {session} --dir {dir}` |
+
+A template set empty does nothing. With no app at all `claude-new` prints the folder's path and
+`claude-search` resumes in the terminal. Another app is a line, not code:
 
 ```sh
 CWS_OPEN_CMD="code {dir}"                  # VS Code
 CWS_OPEN_CMD="open -a Terminal {dir}"      # a Terminal window (macOS)
-CWS_AFTER_NEW_CMD=""                       # no T3, so no sidebar grouping
 ```
 
-A config from before 3.1 has neither line: `CWS_OPEN="t3"` then means the T3 default, and
-`claude-area`, when installed, runs as before.
+`CWS_OPEN="t3"`, from a config before 3.1, means `CWS_APP="t3"`. The app's own rules for the agent
+(T3's thread states, Paseo's workspaces) are `config/apps/<app>.md` in the repo; write
+`_config/app.md` to use your own. `install.sh` puts them into the work root's `CLAUDE.md`.
+
+Moving from T3 to Paseo: the `.git` pointer files `claude-area` wrote make Paseo list T3's heading
+directories as projects. `claude-area --dir DIR none` takes one out.
+
+## The model
+
+Every model call (`claude-project pick`, `claude-search --ai`, `claude-retro`) runs
+`CWS_LLM_CMD` with the prompt on stdin and reads the answer from stdout, so any provider's CLI
+fits, e.g. `CWS_LLM_CMD="codex exec -"`. Unset, it is Claude Code in print mode with the model the
+command asks for (haiku; `claude-retro --model`, sonnet by default), saving no session.
 
 ## Claude config dirs
 
 Which Claude login a session uses — a subscription, a company gateway — is the app's choice:
-T3 Code's providers (Settings > Providers, one config dir each), or the IDE. worksessions only
-needs to know where their transcripts are: `CWS_CLAUDE_HOMES`, e.g.
-`"~/.claude-personal ~/.claude-work"`. A projects dir that two of them share through a link is
-read once, and a session id found in an earlier dir is not counted again. Without the setting:
-`~/.claude-<name>` for each name in an older `CWS_PROFILES`, else `~/.claude`.
+T3 Code's or Paseo's providers, or the IDE. worksessions only
+needs to know where their transcripts are: `CWS_CLAUDE_HOMES`, default `~/.claude`. A projects
+dir that two of them share through a link is read once, and a session id found in an earlier dir
+is not counted again. (`CWS_PROFILES`, from before 3.1, is no longer read.)
 
 `install.sh` creates nothing between them and leaves links made by older releases alone.
 
@@ -96,7 +108,7 @@ read once, and a session id found in an earlier dir is not counted again. Withou
 
 Claude Code deletes transcripts it hasn't written to for `cleanupPeriodDays` days —
 **30 by default**. Those transcripts are what `claude-audit`, the weekly review, the
-daily recap, `claude-search` and the VS Code sidebar read, so `install.sh` sets
+daily recap and `claude-search` read, so `install.sh` sets
 `"cleanupPeriodDays": 3650` (about ten years) in each `CWS_CLAUDE_HOMES` dir's `settings.json` where
 it isn't set. A value you set yourself is kept; if it is shorter, `install.sh` warns
 that the audit will lose older sessions.
@@ -111,12 +123,10 @@ otherwise rediscover: tenants, subscription ids, workspaces, storage accounts, r
 locations, naming quirks, hard-won rules of thumb, how you like answers. Ids and names
 only — no secrets. After editing it, run `./install.sh` to copy it into `CLAUDE.md`.
 
-## guard-rules.md — what the guard's judge counts as a pivot
+## projects.json — the project list
 
-The system prompt of [`claude-guard`](commands.md#claude-guard)'s judge: what makes a prompt
-a *continuation*, an *extension* or a *pivot*, and how to state the literal scope and
-targets. `install.sh` creates it from `config/guard-rules.example.md`; tune it from what
-`claude-guard report` shows.
+Written only by [`claude-project`](commands.md#claude-project). See there for its fields and the
+checks a new project passes.
 
 ## review-rules.md — weekly-review house rules
 

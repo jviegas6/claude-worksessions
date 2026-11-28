@@ -138,18 +138,20 @@ def test_plan_renames_request_projects_only(t3, sync, tmp_path):
         ("rename", "09-00-00_a", "PROJ-1 · 2026-10-30 · A")]
 
 
-def test_plan_removes_only_empty_idle_projects_nobody_waits_on(t3, sync):
+def test_plan_removes_only_empty_idle_projects(t3, sync):
     idle = t3.request("2026/09/01/09-00-00_idle", {"ticket": "Other", "name": "idle"}, age_days=30)
     t3.project(idle, "Other · 2026-09-01 · idle")
     busy = t3.request("2026/09/02/09-00-00_busy", {"ticket": "Other", "name": "busy"}, age_days=30)
     t3.project(busy, "Other · 2026-09-02 · busy", threads=2)
+    # an old claude-wait flag no longer keeps a project
     waits = t3.request("2026/09/03/09-00-00_waits", {"ticket": "Other", "name": "waits",
                                                      "waiting": {"on": "other", "who": "Ana"}}, age_days=30)
     t3.project(waits, "Other · 2026-09-03 · waits")
     recent = t3.request("2026/09/04/09-00-00_recent", {"ticket": "Other", "name": "recent"}, age_days=2)
     t3.project(recent, "Other · 2026-09-04 · recent")
     changes = sync.plan(14)
-    assert [(c["action"], os.path.basename(c["path"])) for c in changes] == [("remove", "09-00-00_idle")]
+    assert sorted((c["action"], os.path.basename(c["path"])) for c in changes) == [
+        ("remove", "09-00-00_idle"), ("remove", "09-00-00_waits")]
     assert sync.plan(31) == []
 
 
@@ -399,7 +401,7 @@ def test_open_starts_a_kickoff_thread_when_the_request_has_none(t3, sync, monkey
     log = "\n".join(t3.calls())
     start = log[log.index("thread start"):]
     assert start.startswith("thread start {} New request opened by claude-new.\nTicket: BS-1 · Type: data quality\n"
-                            "Goal: the MD file\nDone when: sent\nRead .session.json, and thread.md".format(real))
+                            "Goal: the MD file\nDone when: sent\nRead .session.json. If the goal".format(real))
     assert start.endswith("--title BS-1 · 2026-11-04 · Ben")
     assert not any(c.startswith("app ") for c in t3.calls())
     assert opened == [[("open" if sys.platform == "darwin" else "xdg-open"), "t3code://threads/env-1/th-new"]]

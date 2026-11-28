@@ -38,7 +38,6 @@ import csv
 import hashlib
 import math
 import datetime as dt
-import glob
 import json
 import os
 import re
@@ -2193,8 +2192,8 @@ def print_reconcile(rows):
 # report day (Wednesday to Tuesday by default), one bullet per unit of work with the
 # days it was worked and where it stands. It is built from the same items and subjects
 # as the summary, but per subject rather than per task, so it needs no ledger curation.
-# The status comes from evidence: the Jira status of the subject's tickets and the
-# waiting flag claude-wait keeps on its request folder. The script writes a draft; the
+# The status comes from evidence: the Jira status of the subject's tickets. The script
+# writes a draft; the
 # wording ("UAT underway, live on 2 Nov") is the user's, through the weekly-review skill.
 
 REPORT_DAY = (CONFIG.get("CWS_REPORT_DAY") or "Wed")[:3].title()
@@ -2210,7 +2209,7 @@ ISSUE_TYPES = frozenset({"job errors", "data quality", "security"})
 PROJECT_TYPES = frozenset({"new features", "documentation"})
 REPORT_COLUMNS = ["section", "subject", "tickets", "jira", "status", "days", "hours_exact",
                   "sessions", "meetings", "emails", "chats", "task_types", "counterparties",
-                  "folders", "last_note"]
+                  "folders"]
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -2230,44 +2229,6 @@ def request_folder(it):
     if folder and os.path.isfile(os.path.join(folder, ".session.json")):
         return folder
     return session_folder(it.get("session_id") or "")
-
-
-def request_state(folder):
-    """(.session.json, last thread.md entry) of a request folder."""
-    found, note = {}, ""
-    try:
-        with open(os.path.join(folder, ".session.json")) as fh:
-            found = json.load(fh)
-    except (OSError, ValueError):
-        pass
-    try:
-        with open(os.path.join(folder, "thread.md")) as fh:
-            entries = fh.read().split("\n## ")
-        if len(entries) > 1:
-            note = " ".join(entries[-1].split())
-    except OSError:
-        pass
-    return found, note
-
-
-def short_date(raw):
-    stamp = parse_local(raw)
-    return "{} {}".format(stamp.day, stamp.strftime("%b")) if stamp else ""
-
-
-def waiting_text(state):
-    """Where a request stands, from its claude-wait flag."""
-    w = state.get("waiting") or {}
-    if w.get("on") == "me":
-        return "next step with me{}{}".format(": " + w["what"] if w.get("what") else "",
-                                              " ({})".format(w["who"]) if w.get("who") else "")
-    if w:
-        return "waiting on {}{}{}".format(w.get("who") or "someone", ": " + w["what"] if w.get("what") else "",
-                                          " since " + short_date(w["since"]) if w.get("since") else "")
-    history = state.get("waiting_history") or []
-    if history and history[-1].get("until"):
-        return "settled " + short_date(history[-1]["until"])
-    return ""
 
 
 def day_runs(days):
@@ -2335,9 +2296,8 @@ def report_view(acts, ledger, first, last, args, read_cap):
             folder = request_folder(it)
             if folder and folder not in folders:
                 folders.append(folder)
-        state, note = request_state(folders[0]) if folders else ({}, "")
         jira_text = ", ".join("{} {}".format(t, jira[t]["status"]) for t in tickets if t in jira)
-        status = "; ".join(x for x in (jira_text and "Jira: " + jira_text, waiting_text(state)) if x)
+        status = "Jira: " + jira_text if jira_text else ""
         count = lambda src: sum(1 for r in group if r["source"] == src)
         people = []
         for r in group:
@@ -2352,7 +2312,6 @@ def report_view(acts, ledger, first, last, args, read_cap):
             "sessions": count("claude"), "meetings": count("meeting"), "emails": count("email"),
             "chats": count("chat"), "task_types": ", ".join(type_list),
             "counterparties": "; ".join(people[:6]), "folders": "; ".join(folders),
-            "last_note": note[:400],
         })
     rows.sort(key=lambda r: (REPORT_SECTIONS.index(r["section"]), -r["_seconds"]))
     notes = []
@@ -2442,7 +2401,7 @@ def run_report(args, first, last, busy_cap, read_cap, today):
 #     ledger's "outside" map, so the next week starts from them.
 #   architect gaps -- what an architect's evidence doesn't show: tracker phases (Ref Arch,
 #     Func Spec, HLD, LLD) with no activity on an active project over the last weeks,
-#     decisions still pending in the ADR register, replies owed (claude-wait me) and design
+#     decisions still pending in the ADR register and design
 #     tickets of the user's not worked on that week.
 
 ARCH_KEYS = ["ref_arch", "func_spec", "hld", "lld"]
@@ -2532,24 +2491,6 @@ def pending_adrs(today, path=None):
     return out
 
 
-def owed_replies():
-    """Request folders whose ball is with the user (claude-wait me)."""
-    out = []
-    for meta in sorted(glob.glob(os.path.join(DEFAULT_ROOT, "[0-9]" * 4, "[0-9][0-9]", "[0-9][0-9]", "*",
-                                              ".session.json"))):
-        try:
-            with open(meta) as fh:
-                d = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        w = d.get("waiting")
-        if isinstance(w, dict) and w.get("on") == "me":
-            out.append({"request": d.get("name") or os.path.basename(os.path.dirname(meta)),
-                        "who": w.get("who") or "", "what": w.get("what") or "",
-                        "since": (w.get("since") or "")[:10]})
-    return out
-
-
 def untouched_design_tickets(acts, first, last):
     """The user's open tickets that read as design work and got no activity in the window."""
     lo, hi = first.isoformat(), last.isoformat()
@@ -2567,7 +2508,7 @@ def bullet(r):
     return "    - {} - {}. Worked {}.".format(name, r["status"], r["days"])
 
 
-def gaps_markdown(phases, adrs, owed, design):
+def gaps_markdown(phases, adrs, design):
     out = []
     if phases:
         out.append("- Architecture phases with no activity in the last {} weeks".format(ARCH_LOOKBACK_WEEKS))
@@ -2577,10 +2518,6 @@ def gaps_markdown(phases, adrs, owed, design):
         out += ["    - {} {} - {}{}.".format(a["adr"], a["title"], a["status"],
                                              " since {} ({} days)".format(a["since"], a["age"]) if a["age"] is not None else "")
                 for a in adrs]
-    if owed:
-        out.append("- Replies I owe")
-        out += ["    - {} - {}{}{}.".format(o["request"], o["who"] or "?", ": " + o["what"] if o["what"] else "",
-                                            ", since " + o["since"] if o["since"] else "") for o in owed]
     if design:
         out.append("- Design tickets not worked on this week")
         out += ["    - {} {} - {}.".format(t["key"], t["summary"], t["status"]) for t in design]
@@ -2598,7 +2535,7 @@ def run_friday(args, first, last, busy_cap, read_cap, today):
         r["outside"], r["reason"], r["decided"] = outside_guess(r, decided)
     outside = [r for r in rows if r["outside"]]
     phases = phase_gaps(acts, ledger, first, last)
-    adrs, owed = pending_adrs(today), owed_replies()
+    adrs = pending_adrs(today)
     design = untouched_design_tickets(acts, first, last)
     missing = missing_activity(args.activity, list(daterange(first, min(last, today))))
     if missing:
@@ -2615,7 +2552,7 @@ def run_friday(args, first, last, busy_cap, read_cap, today):
         fh.write(("- Outside projects\n" + "\n".join(bullet(r) for r in outside) + "\n") if outside else "")
     gaps_path = next_version(os.path.join(REPORT_DIR, "architect-gaps_{}_draft.md".format(last)))
     with open(gaps_path, "w") as fh:
-        fh.write(gaps_markdown(phases, adrs, owed, design))
+        fh.write(gaps_markdown(phases, adrs, design))
 
     say = (lambda *a: print(*a, file=sys.stderr)) if args.csv == "-" else print
     if args.csv is not None:
@@ -2636,7 +2573,7 @@ def run_friday(args, first, last, busy_cap, read_cap, today):
                                           r["subject"][:70], r["reason"]))
     say("")
     say("Architect gaps:")
-    say(gaps_markdown(phases, adrs, owed, design) or "  none found\n")
+    say(gaps_markdown(phases, adrs, design) or "  none found\n")
     for note in notes:
         say("  - " + note)
     say(out_path)
@@ -2668,7 +2605,7 @@ def main():
     period.add_argument("--friday", nargs="?", const="today", metavar="DATE",
                         help="the two Friday emails for Monday to Friday of DATE's week, as Markdown "
                              "drafts under _audit/weekly-email/: work outside projects, and architect "
-                             "gaps (phases with no evidence, pending decisions, replies owed); --csv "
+                             "gaps (phases with no evidence, pending decisions); --csv "
                              "writes the classification evidence")
     view = ap.add_argument_group("view (default: the summary, i.e. the tracker rows)")
     view.add_argument("--detail", action="store_true",

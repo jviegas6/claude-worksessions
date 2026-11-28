@@ -85,7 +85,7 @@ def test_duplicate_transcripts_collapse_and_cwd_is_moved(sessions, home, monkeyp
     assert out.count("  dup  ") == 1
     assert "~/work_sessions/2026/09/14/09-33-07_origin  " in out
     assert "2026-09-14_origin" not in out
-    assert "3 session(s)" in out and "claude-resume --resume <session-id>" in out
+    assert "3 session(s)" in out and "claude --resume <session-id>" in out
 
 
 def test_limit_and_all(sessions, home, monkeypatch, capsys):
@@ -174,115 +174,17 @@ def test_json_output(sessions, home, monkeypatch, capsys):
     assert data["work_root"] == str(root)
     a, b, c, d, gone = data["sessions"]
     for x in (a, b, c):
-        assert (x["request"].pop("files"), x["request"].pop("files_truncated"), x["request"].pop("size")) == ([], False, 0)
         x["request"].pop("started")
     assert (a["id"], a["title"], a["first_prompt"], a["last_prompt"]) == ("a", "Title A", "first", "last A")
     assert a["config_dir"] == str(home / ".claude-personal")      # no ~/.claude here: it is named
     assert a["request"] == {"path": str(req), "name": "demo work", "ticket": "DATA-1",
-                            "task_type": "security", "waiting": None}
+                            "task_type": "security"}
     assert b["request"]["task_type"] == "permissions"          # per-session override
     assert c["first_prompt"] is None
     assert c["request"] == {"path": str(bare), "name": "09-00-00_bare", "ticket": "",
-                            "task_type": "", "waiting": None}
+                            "task_type": ""}
     assert d["request"] is None and d["in_work_root"] is True
     assert gone["in_work_root"] is False and gone["title"] is None
-
-
-def test_folder_files_skips_hidden_and_dependency_folders(sessions, home, monkeypatch):
-    f = home / "req"
-    for rel in ["notes.md", "b/script.py", "b/c/out.csv", ".session.json", ".git/HEAD",
-                "node_modules/x.js", "b/__pycache__/y.pyc", "b/.hidden"]:
-        (f / rel).parent.mkdir(parents=True, exist_ok=True)
-        (f / rel).write_text("x")
-    assert sessions.folder_files(str(f)) == (["notes.md", "b/script.py", "b/c/out.csv"], False)
-    monkeypatch.setattr(sessions, "MAX_FILES", 2)
-    assert sessions.folder_files(str(f)) == (["notes.md", "b/script.py"], True)
-    assert sessions.folder_files(str(home / "nope")) == ([], False)
-
-
-def tool(name, **inp):
-    return {"type": "assistant", "message": {"content": [
-        {"type": "text", "text": "x"}, {"type": "tool_use", "name": name, "input": inp}]}}
-
-
-def test_written_files_reads_only_what_is_new(sessions, home):
-    p = write_transcript(home, "w", [
-        tool("Write", file_path="/a/one.md"),
-        tool("Edit", file_path="/a/one.md"),
-        tool("Read", file_path="/a/read-only.md"),
-        tool("NotebookEdit", notebook_path="/a/nb.ipynb"),
-        '{"type": "tool_use", "file_path": broken',
-        '["tool_use", "file_path"]',
-        {"type": "assistant", "message": {"content": "tool_use file_path as text"}},
-        {"type": "assistant", "message": None, "x": "tool_use file_path"},
-    ])
-    cache = {}
-    assert sessions.written_files(str(p), cache) == ["/a/one.md", "/a/nb.ipynb"]
-    offset = cache[str(p)]["offset"]
-    assert offset == p.stat().st_size
-    # appended: only the new part is parsed; a half-written last line waits
-    with open(p, "a") as fh:
-        fh.write(json.dumps(tool("MultiEdit", file_path="/a/two.py")) + "\n")
-        fh.write('{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": "/a/half')
-    assert sessions.written_files(str(p), cache) == ["/a/one.md", "/a/nb.ipynb", "/a/two.py"]
-    assert cache[str(p)]["offset"] < p.stat().st_size
-    # a file that shrank is read again from the start
-    p.write_text(json.dumps(tool("Write", file_path="/b/new.md")) + "\n")
-    assert sessions.written_files(str(p), cache) == ["/b/new.md"]
-
-
-def test_written_cache_round_trip_and_bad_files(sessions, home, monkeypatch, tmp_path):
-    monkeypatch.setenv("CWS_CACHE_DIR", str(tmp_path / "c"))
-    assert sessions.load_written_cache() == {}
-    sessions.save_written_cache({"x": {"offset": 1, "files": []}})
-    assert sessions.load_written_cache() == {"x": {"offset": 1, "files": []}}
-    (tmp_path / "c" / "written.json").write_text("[1]")
-    assert sessions.load_written_cache() == {}
-    (tmp_path / "c" / "written.json").write_text("{bad")
-    assert sessions.load_written_cache() == {}
-    monkeypatch.setenv("CWS_CACHE_DIR", "/dev/null/nope")
-    sessions.save_written_cache({})                      # can't write: ignored
-    monkeypatch.delenv("CWS_CACHE_DIR")
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    assert sessions.cache_dir() == str(tmp_path / "xdg" / "claude-worksessions")
-
-
-def test_existing_written_maps_moves_and_drops_the_rest(sessions, home):
-    root = home / "work_sessions"
-    old, new = str(root / "2026-09-14_x"), root / "2026" / "09" / "14" / "09-00-00_x"
-    new.mkdir(parents=True)
-    (new / "kept.md").write_text("x")
-    (root / "_audit").mkdir()
-    (root / "_audit" / "moved-folders.json").write_text(json.dumps({old: str(new)}))
-    (home / ".claude-personal").mkdir(exist_ok=True)
-    (home / ".claude-personal" / "mem.md").write_text("x")
-    got = sessions.existing_written([old + "/kept.md", str(new / "kept.md"), old + "/gone.md",
-                                     str(home / ".claude-personal" / "mem.md")])
-    assert got == [str(new / "kept.md")]
-
-
-def test_json_has_request_files_and_written(sessions, home, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("CWS_CACHE_DIR", str(tmp_path / "cache"))
-    root = home / "work_sessions"
-    req = root / "2026" / "09" / "22" / "10-00-00_demo"
-    (req / "out").mkdir(parents=True)
-    (req / ".session.json").write_text(json.dumps({"name": "demo"}))
-    (req / "out" / "report.md").write_text("x")
-    write_transcript(home, "a", [rec("user", "go", cwd=str(req)),
-                                 tool("Write", file_path=str(req / "out" / "report.md"))], mtime=2_000)
-    write_transcript(home, "b", [rec("user", "again", cwd=str(req))], mtime=1_000)
-    write_transcript(home, "gone", [rec("user", "x", cwd="/x")], mtime=500)
-    real = sessions.written_files
-    monkeypatch.setattr(sessions, "written_files",
-                        lambda p, c: (_ for _ in ()).throw(OSError) if p.endswith("gone.jsonl") else real(p, c))
-    data = json.loads(run_main(sessions, monkeypatch, capsys, "-a", "--json"))
-    a, b, gone = data["sessions"]
-    assert a["written"] == [str(req / "out" / "report.md")] and b["written"] == []
-    assert a["request"]["files"] == ["out/report.md"] and a["request"]["files_truncated"] is False
-    assert a["request"]["size"] == (req / "out" / "report.md").stat().st_size
-    assert b["request"]["files"] == ["out/report.md"]
-    assert gone["written"] == [] and gone["request"] is None
-    assert (tmp_path / "cache" / "written.json").exists()
 
 
 def test_start_times(sessions, home):
@@ -315,52 +217,3 @@ def test_json_has_start_times(sessions, home, monkeypatch, capsys, tmp_path):
     a, gone = json.loads(run_main(sessions, monkeypatch, capsys, "-a", "--json"))["sessions"]
     assert a["started"] == 1790067900.0 and a["request"]["started"] == 1790067600.0
     assert gone["started"] is None
-
-
-def test_json_lists_request_folders_with_no_session(sessions, home, monkeypatch, capsys, tmp_path):
-    """#23: a request with no session that has a prompt is still in the data, with its files."""
-    monkeypatch.setenv("CWS_CACHE_DIR", str(tmp_path / "cache"))
-    day = home / "work_sessions" / "2026" / "09" / "23"
-    folders = {}
-    for name in ("busy", "opened", "idle", "bare"):
-        d = folders[name] = day / ("10-00-00_" + name)
-        d.mkdir(parents=True)
-        (d / ".session.json").write_text(json.dumps({"name": name, "ticket": "DATA-9",
-                                                     "started_at": "2026-09-23T09:00:00Z"}))
-    (day / "11-00-00_not-a-request").mkdir()                              # no .session.json
-    (folders["idle"] / "draft.md").write_text("x")
-    os.utime(folders["idle"] / "draft.md", (5_000_000_000, 5_000_000_000))
-    (folders["idle"] / "gone.md").symlink_to(folders["idle"] / "nowhere")  # listed, can't be stat'ed
-    write_transcript(home, "b", [rec("user", "work", cwd=str(folders["busy"]))], mtime=2_000)
-    write_transcript(home, "o", [rec("user", "<command-name>/exit</command-name>", cwd=str(folders["opened"]))],
-                     mtime=1_000)                                          # opened, closed before a prompt
-    data = json.loads(run_main(sessions, monkeypatch, capsys, "-a", "--json"))
-    reqs = {os.path.basename(r["path"]): r for r in data["requests"]}
-    assert sorted(reqs) == ["10-00-00_bare", "10-00-00_idle", "10-00-00_opened"]
-    idle = reqs["10-00-00_idle"]
-    assert (idle["name"], idle["ticket"], idle["files"], idle["files_truncated"]) == (
-        "idle", "DATA-9", ["draft.md", "gone.md"], False)
-    assert idle["size"] == (folders["idle"] / "draft.md").stat().st_size   # the dangling link counts 0
-    assert idle["mtime"] == 5_000_000_000 and idle["started"] == sessions.iso_epoch("2026-09-23T09:00:00Z")
-    assert reqs["10-00-00_bare"]["files"] == [] and reqs["10-00-00_bare"]["mtime"] > 0
-    assert [s["id"] for s in data["sessions"]] == ["b", "o"]
-
-
-def test_request_waiting_flag(sessions, home):
-    """The waiting flag (claude-wait / claude-inbox) rides along; anything malformed reads as none."""
-    day = home / "work_sessions" / "2026" / "10" / "12"
-    good = day / "10-00-00_good"
-    good.mkdir(parents=True)
-    (good / ".session.json").write_text(json.dumps({"name": "good", "waiting": {
-        "on": "me", "who": "Ana", "what": "confirm the IP", "since": "2026-10-12T08:00:00Z",
-        "where": "teams", "link": "https://teams/x", "extra": 1}}))
-    assert sessions.request_info(str(good), None)["waiting"] == {
-        "on": "me", "who": "Ana", "what": "confirm the IP", "since": "2026-10-12T08:00:00Z",
-        "where": "teams", "link": "https://teams/x"}
-    for i, bad in enumerate([{"on": "them"}, "me", {"who": "x"}, None]):
-        d = day / "11-00-0{}_bad".format(i)
-        d.mkdir()
-        (d / ".session.json").write_text(json.dumps({"name": "bad", "waiting": bad}))
-        assert sessions.request_info(str(d), None)["waiting"] is None
-    assert sessions.waiting_of({"waiting": {"on": "other", "who": None}}) == {
-        "on": "other", "who": "", "what": "", "since": "", "where": "", "link": ""}

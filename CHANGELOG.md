@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+- **Removed what wasn't used.** Gone: `claude-delete`, `claude-guard` and the two prompt-quality
+  hooks (`claude-hook-vague`, `claude-hook-notfound`), `claude-type`, `claude-goal`,
+  `claude-wait`, `claude-resume`, `ws`, `y`, the VS Code sidebar and the yazi extras. Use over the
+  60 days before 2026-11-27 decided it: these had no or almost no calls outside the repo itself,
+  and the guard and hooks were switched off. `install.sh` takes out their links and any hooks an
+  older release wrote into a Claude config dir's `settings.json`; what an older release put in
+  VS Code or `~/.config/yazi` is left in place.
+- **`claude-new` asks only for the ticket**, and Enter means none (`Other`). No task type, goal
+  or "count it in the review?" question: `-T`, `-g`, `--done` and `-n` still set them.
+- **No `waiting` or `thread.md`.** `claude-audit` no longer reads `claude-wait` flags or
+  `thread.md` notes for the weekly report (the `last_note` column and the Friday "Replies I owe"
+  section are gone), and `claude-t3-sync` no longer keeps an idle project because of an old flag.
+- **`claude-sessions` is a plain list again** (and the library `claude-retro` reads): no written
+  files, folder listing, sizes or deletability in `--json`.
+- `claude-md-email`'s stylesheet moved to `templates/md-email.css`.
+
 ## [3.1.2] — 2026-11-17
 
 - **A new request starts working instead of waiting.** The opening prompt `claude-t3-sync`

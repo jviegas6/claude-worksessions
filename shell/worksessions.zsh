@@ -172,8 +172,8 @@ print("{:<14} {:<16} {:<9}".format(d.get("ticket") or "-",
         print -r -- '    --prompt TEXT is the first prompt, e.g. --prompt /weekly-review: {prompt} in CWS_OPEN_CMD'
         print -r -- "    TICKET is optional: PREFIX-123 (e.g. $CWS_TICKET_EXAMPLE); asked on a terminal, Enter for none (Other)"
         print -r -- '    -A / --project NAME and -F / --front TYPE: its project and type, the T3 heading'
-        print -r -- '    project/type (claude-project and claude-type list them). The project is chosen for'
-        print -r -- '    you if omitted; the type is asked on a terminal (Enter: the last type of the ticket)'
+        print -r -- '    project/type (claude-project and claude-type list them). Both are asked on a terminal'
+        print -r -- '    (Enter: the ticket last ones; + adds a new one); without one, the project is picked'
         print -r -- '    -T / --type records a task type for the weekly review; never asked'
         print -r -- '    -g / --goal is what the session should deliver (default: the name), --done how you will know'
         print -r -- '    --path DIR (repeatable): a folder or repo outside the request that is part of the work'
@@ -291,12 +291,15 @@ json.dump({
   print -r -- "→ $ticket  ${ttype:+[$ttype]  }${dir#$CLAUDE_WORK_ROOT/}${${audit:#1}:+  (no-audit)}"
   cd "$dir" || return 1
 
-  # Its type: -F, else asked here. Its project: -A, else chosen by claude-project (which also
-  # tells the app, CWS_PLACE_CMD). Never fatal: without claude-project or a project list, the request has none.
+  # Its project and type: -A / -F, else asked here; then claude-project sets them (a missing
+  # project is picked) and tells the app (CWS_PLACE_CMD). Never fatal: without claude-project or a project list, the request has none.
   if command -v claude-project >/dev/null 2>&1; then
-    # The type is asked, never picked: on a terminal and without -F
-    if [[ -z "$front" && -t 0 ]] && command -v claude-type >/dev/null 2>&1; then
-      claude-type ask --dir "$dir" || true
+    # On a terminal, the project and the type are asked (unless -A / -F gave them)
+    if [[ -t 0 ]]; then
+      [[ -z "$project" ]] && { claude-project ask --dir "$dir" || true; }
+      if [[ -z "$front" ]] && command -v claude-type >/dev/null 2>&1; then
+        claude-type ask --dir "$dir" || true
+      fi
     fi
     local -a hint=()
     [[ -n "$project" ]] && hint+=(--project "$project")

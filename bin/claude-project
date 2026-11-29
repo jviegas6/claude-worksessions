@@ -10,17 +10,19 @@
                                           FROM's requests go to INTO; FROM becomes INTO's alias
   claude-project init [--apply]           a first list from CWS_PROJECTS, plus "Ad hoc"
   claude-project set NAME [--dir DIR]     put the request in DIR (default: here) in project NAME
+  claude-project ask [--dir DIR]          ask for the request's project: a numbered list, Enter
+                                          for the ticket's last one, + for a new one (claude-new
+                                          asks this on a terminal)
   claude-project pick [--dir DIR] [--project NAME] [--type NAME]
-                                          set a new request's project (NAME, else the ticket's
-                                          last one, else the model's pick, else the fallback)
-                                          and type (NAME, else the one claude-new asked for)
+                                          set a new request's project (NAME, else the one asked,
+                                          else the ticket's last one, else the model's pick, else
+                                          the fallback) and type (NAME, else the one asked)
   claude-project backfill CSV [--apply]   set the project of older requests from a reviewed
                                           list (columns project,folder)
   claude-project undo LOG                 put back what a merge or backfill changed
 
 claude-type does the same for the type list (no sections; CWS_TYPES_MAX, default 12):
-`claude-type`, `claude-type add "Title"`, `claude-type set NAME`, and so on, plus
-`claude-type ask --dir DIR`, the question claude-new asks.
+`claude-type`, `claude-type add "Title"`, `claude-type ask`, `claude-type set NAME`, and so on.
 
 A request has one project and one type, and T3 shows it under the heading project/type
 (e.g. contact360/data). NAME is a slug, a title or an alias, in any case.
@@ -33,9 +35,10 @@ The lists live in _config/projects.json and only these commands write it. A new 
   - fit under CWS_PROJECTS_MAX active projects (default 20) or CWS_TYPES_MAX active types
     (default 12): retire or merge one first
 
-Neither claude-new nor the model ever adds a project or a type. The model picks only the project,
-from the active ones or none, and none means the fallback ("fallback" in the file). The type is
-never the model's: claude-new asks for it (Enter takes the ticket's last one), or -F gives it. Setting either
+On a terminal claude-new asks for both, and + there adds a new one through the same checks.
+Without a terminal (a spin-off), -A and -F give them; a missing project is the ticket's last one,
+else the model's pick from the active list, else the fallback ("fallback" in the file). The model
+never picks a type and never adds anything. Setting either
 writes it to .session.json and runs CWS_PLACE_CMD, which puts the request under its heading in the
 app (T3: claude-area; Paseo: claude-paseo); a failing app command is reported, never fatal.
 """
@@ -392,48 +395,61 @@ def fallback(reg, k):
     return p["slug"] if p else ""
 
 
-def ask_type(path, read_line=input):
-    """Ask for the request's type from the active list (claude-new runs this on a terminal) and
-    write it. Enter takes the ticket's last type, when it has one. Returns the slug, or "" when
-    there is no list or the input ends."""
+def ask(path, read_line=input):
+    """Ask for the request's project (claude-type: its type) from the active list and write it;
+    claude-new runs this on a terminal. Enter takes the ticket's last one, when it has one; + adds
+    a new one, through the same checks as add. Returns the slug, or "" when there is no list or the
+    input ends."""
     reg = read()
-    types = active(reg, TYPE)
-    if not types:
+    items = active(reg)
+    if not items:
         return ""
-    default = from_ticket(read_meta(path).get("ticket"), reg, TYPE)
-    for n, t in enumerate(types, 1):
-        print("  {:>2}  {}".format(n, t["title"]))
-    prompt = "Type (number or name{}): ".format(", Enter for " + find(reg, default, TYPE)["title"] if default else "")
+    word = K["word"].capitalize()
+    default = from_ticket(read_meta(path).get("ticket"), reg, K)
+    for n, p in enumerate(items, 1):
+        print("  {:>2}  {}".format(n, p["title"]))
+    print("   +  a new {}".format(K["word"]))
+    prompt = "{} (number, name or +{}): ".format(word, ", Enter for " + find(reg, default)["title"] if default else "")
     while True:
         try:
             answer = read_line(prompt).strip()
+            if answer == "+":
+                try:
+                    slug = add(read_line("New {}'s title: ".format(K["word"])))
+                except SystemExit as e:
+                    print(e)
+                    continue
+                write_meta(path, **{K["field"]: slug})
+                return slug
         except EOFError:
             print()
             return ""
         if not answer and default:
             slug = default
-        elif answer.isdigit() and 1 <= int(answer) <= len(types):
-            slug = types[int(answer) - 1]["slug"]
+        elif answer.isdigit() and 1 <= int(answer) <= len(items):
+            slug = items[int(answer) - 1]["slug"]
         else:
-            hit = lookup(reg, answer, TYPE)
+            hit = lookup(reg, answer)
             slug = hit["slug"] if hit and hit.get("active", True) else ""
         if slug:
-            write_meta(path, front=slug)
+            write_meta(path, **{K["field"]: slug})
             return slug
-        print("Not one of the types: a number from the list, or its name. A new one: claude-type add \"<title>\".")
+        print("Not one of the {}s: a number from the list, its name, or + for a new one.".format(K["word"]))
 
 
 def pick(path, project=None, type_=None):
-    """Set a new request's project and type. The project: PROJECT if given, else the ticket's
-    last one, else the model's pick, else the fallback. The type: TYPE if given, else the one
-    already in .session.json (claude-new asked for it), else none. Never fails."""
+    """Set a new request's project and type. The project: PROJECT if given, else the one already
+    in .session.json (claude-new asked for it), else the ticket's last one, else the model's pick,
+    else the fallback. The type: TYPE if given, else the one already in .session.json, else none.
+    Never fails."""
     reg = read()
     if not reg["projects"]:
         return None
     meta = read_meta(path)
     ticket = meta.get("ticket")
-    p = find(reg, project, PROJECT)["slug"] if project else from_ticket(ticket, reg, PROJECT)
-    p = p or from_model(meta, reg)
+    asked = CA.project_of(meta, reg)
+    p = find(reg, project, PROJECT)["slug"] if project else (asked["slug"] if asked else "")
+    p = p or from_ticket(ticket, reg, PROJECT) or from_model(meta, reg)
     if not p:
         p = fallback(reg, PROJECT)
         print("No project fits, so the fallback. If it needs a new one: claude-project add \"<title>\", "
@@ -613,7 +629,7 @@ def main(argv=None, kind=None):
     elif a.action == "pick":
         pick(request_dir(a.dir), a.project or None, a.type or None)
     elif a.action == "ask":
-        ask_type(request_dir(a.dir))
+        ask(request_dir(a.dir))
     elif a.action == "backfill":
         backfill(a.args[0], a.apply)
     else:

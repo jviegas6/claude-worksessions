@@ -222,31 +222,53 @@ def test_pick_project_order_hint_ticket_model_fallback(home, proj, monkeypatch, 
     assert "No project fits, so the fallback" in out and "No type: claude-type set" in out
 
 
-def test_ask_type(home, proj, capsys):
+def test_ask_type(home, typ, capsys):
     d = request(home, ticket="BTPA-1")
     answers = iter(["", "nope", "0", "2"])
-    assert proj.ask_type(str(d), lambda prompt: next(answers)) == "access"   # no default: Enter re-asks
+    assert typ.ask(str(d), lambda prompt: next(answers)) == "access"   # no default: Enter re-asks
     out = capsys.readouterr().out
-    assert "   1  Data" in out and "   3  Investigation" in out and out.count("Not one of the types") == 3
-    assert meta(d)["front"] == "access"
-    proj.remember("BTPA-1", type="investigation")
+    assert "   1  Data" in out and "   3  Investigation" in out and "   +  a new type" in out
+    assert out.count("Not one of the types") == 3 and meta(d)["front"] == "access"
+    typ.remember("BTPA-1", type="investigation")
     e = request(home, "10-05-00_e", ticket="BTPA-1")
     seen = []
-    assert proj.ask_type(str(e), lambda prompt: seen.append(prompt) or "") == "investigation"
-    assert "Enter for Investigation" in seen[0]
+    assert typ.ask(str(e), lambda prompt: seen.append(prompt) or "") == "investigation"
+    assert "Type (number, name or +, Enter for Investigation)" in seen[0]
     f = request(home, "10-10-00_f")
-    assert proj.ask_type(str(f), lambda prompt: "data") == "data"             # by name
+    assert typ.ask(str(f), lambda prompt: "data") == "data"             # by name
     g = request(home, "10-15-00_g")
     def eof(prompt):
         raise EOFError
-    assert proj.ask_type(str(g), eof) == "" and "front" not in meta(g)
+    assert typ.ask(str(g), eof) == "" and "front" not in meta(g)
 
 
-def test_ask_type_without_types(home, proj):
-    reg = proj.read()
+def test_ask_project_and_add_a_new_one(home, proj, capsys):
+    d = request(home)
+    answers = iter(["+", "Contact 360", "+", "Data Ingestion Programme"])
+    assert proj.ask(str(d), lambda prompt: next(answers)) == "data-ingestion-programme"
+    out = capsys.readouterr().out
+    assert "   3  Ad hoc" in out and "   +  a new project" in out
+    assert "claude-project: did you mean Contact360" in out                  # the checks of add
+    assert meta(d)["project"] == "data-ingestion-programme" and "Data Ingestion Programme" in [
+        p["title"] for p in proj.read()["projects"]]
+    e = request(home, "10-05-00_e", project="ad-hoc")
+    proj.pick(str(e))                                                        # pick keeps the answer
+    assert meta(e)["project"] == "ad-hoc"
+    f = request(home, "10-10-00_f")
+    calls = []
+    def plus_then_eof(prompt):                       # the input ends while asking for the title
+        calls.append(prompt)
+        if len(calls) > 1:
+            raise EOFError
+        return "+"
+    assert proj.ask(str(f), plus_then_eof) == "" and "project" not in meta(f)
+
+
+def test_ask_without_a_list(home, typ):
+    reg = typ.read()
     reg["types"] = []
-    proj.write(reg)
-    assert proj.ask_type(str(request(home)), lambda prompt: "data") == ""
+    typ.write(reg)
+    assert typ.ask(str(request(home)), lambda prompt: "data") == ""
 
 
 def test_pick_never_fails(home, proj, monkeypatch):
@@ -404,8 +426,7 @@ def test_main_lists_and_checks_arguments(home, proj, capsys):
     assert "investigation" in capsys.readouterr().out
     e = request(home, "10-30-00_e")
     ct = load_script("claude-type")
-    ct.CP.input = lambda prompt: "1"            # what `claude-type ask` reads from the terminal
-    ct.CP.ask_type.__defaults__ = (ct.CP.input,)
+    ct.CP.ask.__defaults__ = (lambda prompt: "1",)     # what `claude-type ask` reads from the terminal
     ct.main(["ask", "--dir", str(e)])
     assert meta(e)["front"] == "data"
 

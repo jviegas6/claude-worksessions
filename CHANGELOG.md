@@ -15,9 +15,10 @@ with `CWS_CLAUDE_HOMES`; drop `CWS_AFTER_NEW_CMD`. `CWS_OPEN="t3"` keeps working
   `CWS_PROJECTS_MAX` (20) active projects or `CWS_TYPES_MAX` (12) active types. Also `rename`,
   `retire`, `merge` (the old slug becomes an alias), `init` (a first list from `CWS_PROJECTS`,
   plus `Ad hoc`, or from `CWS_TYPES`), `set`, `backfill` and `undo`; a name can be a slug, a
-  title or an alias, in any case. `claude-new` picks both from the ticket's last ones or one
-  model call over the active lists, and never makes one up: nothing fits means the fallback
-  (`Ad hoc`; the last type, as before). `-A` and `-F` give them. Requests from before keep their
+  title or an alias, in any case. `claude-new` asks for the type after the ticket, from a
+  numbered list (Enter takes the ticket's last type); the model never picks it. It picks only
+  the project, when the ticket has none yet, from the active list, and never makes one up:
+  nothing fits means the fallback, `Ad hoc`. There is no fallback type. `-A` and `-F` give them. Requests from before keep their
   values (`project`, and the type in `front`), and `ad-hoc/<type>` headings keep their git data.
   The `[type]` thread-title prefix is gone. A project's optional `section` decides its part of
   the weekly report; the detail and activity CSVs gain a `project` column.

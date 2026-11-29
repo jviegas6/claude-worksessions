@@ -498,12 +498,15 @@ through a synced folder is slow; an older plain-slug entry reads as the project)
 `CWS_PLACE_CMD` with `{dir} {project} {type} {title}` when the request has a project; a non-zero
 exit is reported on stderr.
 
-**pick**: no project list → nothing. For each of project and type: the hint, else the ticket's
-last active one, else `from_model`: one `CA.llm` call with the active projects and types
-(fallbacks excluded) as `slug: title` lines and the request's name, goal and ticket; the first
-word of the answer that is an active project slug, and the first that is an active type slug,
-win; any failure is no answer. No answer → that list's fallback, with a hint to `add`. Never
-raises.
+**pick**: no project list → nothing. The project: the hint, else the ticket's last active one,
+else `from_model` (one `CA.llm` call with the active projects, fallback excluded, as `slug: title`
+lines and the request's name, goal and ticket; the first word that is an active slug wins; any
+failure is no answer), else the fallback with a hint to `add`. The type: the hint, else `front`
+already in `.session.json`, else none with a hint to `claude-type set`. Never raises.
+
+**ask** (`claude-type ask`, run by `claude-new` when stdin is a terminal and `-F` wasn't given):
+prints the active types numbered, reads a number or a name (`lookup`), Enter = the ticket's last
+type when there is one; anything else asks again; end of input = no type. Writes `front` only.
 
 **merge / backfill** go through `apply_moves`, which logs each folder's old `project` and `front` to
 `_audit/projects/` before writing; `undo` writes them back. `merge` also turns FROM inactive with

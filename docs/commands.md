@@ -64,14 +64,17 @@ still mean it), `active`, and an optional `section` (`Projects`, `Issues` or
 `rename` changes only the title. `retire` stops offering a project; its requests keep it.
 `merge` moves FROM's requests to INTO (a dry run without `--apply`), makes FROM's slug and aliases
 INTO's aliases, and logs the moves for `undo`. `claude-project init` builds a first list from
-`CWS_PROJECTS` plus `Ad hoc` (the fallback); `claude-type init` from `CWS_TYPES`, the last one the
+`CWS_PROJECTS` plus `Ad hoc` (the fallback); `claude-type init` from `CWS_TYPES`, with no
 fallback. Both keep the slugs requests already have, so nothing is rewritten.
 
 `set` writes the request's project (`claude-type set`: its type) to `.session.json` and runs
 `CWS_PLACE_CMD` to move it to its heading in the app; an app failure is reported, never fatal.
-`pick` (what `claude-new` runs) uses, for each, in order: `--project` / `--type`, the ticket's last
-one, one model call over the active lists (`CWS_LLM_CMD`), else the fallback, with the `add`
-command to run if a new one is needed. Neither the model nor `claude-new` ever adds one.
+`pick` (what `claude-new` runs) sets the project from, in order: `--project`, the ticket's last
+one, the model's pick from the active list (`CWS_LLM_CMD`), else the fallback, with the `add`
+command to run if a new one is needed; and the type from `--type`, else the one already in
+`.session.json`. `claude-type ask --dir DIR` is the question `claude-new` asks on a terminal before
+that: a numbered list of the active types, Enter for the ticket's last one. The model never picks
+a type, and neither it nor `claude-new` ever adds a project or a type.
 
 `backfill` sets the project (`claude-type`: the type) of older requests from a reviewed CSV
 (columns `project` or `type`, and `folder`); `undo` puts back what a merge or backfill changed.

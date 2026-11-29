@@ -138,7 +138,7 @@ sequenceDiagram
 | D1 | A dated folder per request | one folder per ticket; free-form | transcripts record the folder a session ran in, and the audit attributes through it; most work has no ticket |
 | D2 | Metadata in a small `.session.json` next to the work | a central database | travels with the folder, readable by every tool and by the agent |
 | D3 | Time derived from transcript timestamps, gaps capped | timers | no discipline required |
-| D4 | Two labels, project and type, from guarded lists; the model may only choose, never add, and nothing is asked | free text; project only (the first 4.0 build); asked at every start (before 4.0) | the questions created friction, not the labels; `project/type` is how the user reads the sidebar; closed lists with checks keep headings meaningful |
+| D4 | Two labels, project and type, from guarded lists; the type is asked (one numbered question), the project is picked by the model, which may only choose, never add | free text; project only (the first 4.0 build); asked at every start (before 4.0) | the questions created friction, not the labels; `project/type` is how the user reads the sidebar; closed lists with checks keep headings meaningful |
 | D5 | No app or provider in the core: three app templates, one model command | code per app; Claude-only calls | switching T3 → Paseo, or Claude → another provider, is config |
 | D6 | Adapters keep their own state outside the synced work root | in the work root | app state is per machine; the work root stays app-neutral |
 | D7 | Standard-library Python, scripts loading scripts | a package with dependencies | install is a symlink; runs on the system Python |

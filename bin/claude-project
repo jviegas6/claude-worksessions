@@ -11,15 +11,16 @@
   claude-project init [--apply]           a first list from CWS_PROJECTS, plus "Ad hoc"
   claude-project set NAME [--dir DIR]     put the request in DIR (default: here) in project NAME
   claude-project pick [--dir DIR] [--project NAME] [--type NAME]
-                                          choose a new request's project and type: NAME if
-                                          given, else the ticket's last one, else the model's
-                                          pick from the active lists; nothing fits: the fallback
+                                          set a new request's project (NAME, else the ticket's
+                                          last one, else the model's pick, else the fallback)
+                                          and type (NAME, else the one claude-new asked for)
   claude-project backfill CSV [--apply]   set the project of older requests from a reviewed
                                           list (columns project,folder)
   claude-project undo LOG                 put back what a merge or backfill changed
 
 claude-type does the same for the type list (no sections; CWS_TYPES_MAX, default 12):
-`claude-type`, `claude-type add "Title"`, `claude-type set NAME`, and so on.
+`claude-type`, `claude-type add "Title"`, `claude-type set NAME`, and so on, plus
+`claude-type ask --dir DIR`, the question claude-new asks.
 
 A request has one project and one type, and T3 shows it under the heading project/type
 (e.g. contact360/data). NAME is a slug, a title or an alias, in any case.
@@ -32,8 +33,9 @@ The lists live in _config/projects.json and only these commands write it. A new 
   - fit under CWS_PROJECTS_MAX active projects (default 20) or CWS_TYPES_MAX active types
     (default 12): retire or merge one first
 
-Neither claude-new nor the model ever adds a project or a type: a pick is one of the active ones
-or none, and none means the fallback ("fallback" and "type_fallback" in the file). Setting either
+Neither claude-new nor the model ever adds a project or a type. The model picks only the project,
+from the active ones or none, and none means the fallback ("fallback" in the file). The type is
+never the model's: claude-new asks for it (Enter takes the ticket's last one), or -F gives it. Setting either
 writes it to .session.json and runs CWS_PLACE_CMD, which puts the request under its heading in the
 app (T3: claude-area; Paseo: claude-paseo); a failing app command is reported, never fatal.
 """
@@ -353,15 +355,11 @@ def from_ticket(ticket, reg, k):
     return p["slug"] if p and p.get("active", True) else ""
 
 
-ASK = """Which project does this work request belong to, and what type of work is it? Answer with
-ONLY two words: the slug of one project from the list, then the slug of one type from the list.
-Write none for either one that doesn't clearly fit. Do not invent one.
+ASK = """Which project does this work request belong to? Answer with ONLY the slug of one project
+from the list, or the word none if no project clearly fits. Do not invent a project.
 
 Projects (slug: title):
 {projects}
-
-Types (slug: title):
-{types}
 
 Request: {name}
 Goal: {goal}
@@ -373,23 +371,20 @@ def choices(reg, k):
     return [p for p in active(reg, k) if p["slug"] != reg.get(k["fb"])]
 
 
-def from_model(meta, reg, need_project=True, need_type=True):
-    """The model's (project, type) from the active lists; "" for one it has no clear answer
-    for, and both "" when it fails."""
-    ps = choices(reg, PROJECT) if need_project else []
-    ts = choices(reg, TYPE) if need_type else []
-    if not ps and not ts:
-        return "", ""
-    lines = lambda xs: "\n".join("{}: {}".format(p["slug"], p["title"]) for p in xs) or "(none: answer none)"
-    prompt = ASK.format(projects=lines(ps), types=lines(ts), name=meta.get("name") or "",
-                        goal=meta.get("goal") or "", ticket=meta.get("ticket") or "")
+def from_model(meta, reg):
+    """The model's pick from the active projects, or "" when it has no clear answer or fails.
+    The type is never the model's: claude-new asks for it."""
+    ps = choices(reg, PROJECT)
+    if not ps:
+        return ""
+    prompt = ASK.format(projects="\n".join("{}: {}".format(p["slug"], p["title"]) for p in ps),
+                        name=meta.get("name") or "", goal=meta.get("goal") or "", ticket=meta.get("ticket") or "")
     try:
         answer = CA.llm(prompt, timeout=float(CA.CONFIG.get("CWS_PICK_TIMEOUT") or 30))
-    except Exception:          # any failure: claude-new carries on with the fallbacks
-        return "", ""
-    words_ = re.findall(r"[a-z0-9][a-z0-9\-]*", (answer or "").lower())
-    first = lambda xs: next((w for w in words_ if w in {p["slug"] for p in xs}), "")
-    return first(ps), first(ts)
+    except Exception:          # any failure: claude-new carries on with the fallback
+        return ""
+    slugs = {p["slug"] for p in ps}
+    return next((w for w in re.findall(r"[a-z0-9][a-z0-9\-]*", (answer or "").lower()) if w in slugs), "")
 
 
 def fallback(reg, k):
@@ -397,24 +392,56 @@ def fallback(reg, k):
     return p["slug"] if p else ""
 
 
+def ask_type(path, read_line=input):
+    """Ask for the request's type from the active list (claude-new runs this on a terminal) and
+    write it. Enter takes the ticket's last type, when it has one. Returns the slug, or "" when
+    there is no list or the input ends."""
+    reg = read()
+    types = active(reg, TYPE)
+    if not types:
+        return ""
+    default = from_ticket(read_meta(path).get("ticket"), reg, TYPE)
+    for n, t in enumerate(types, 1):
+        print("  {:>2}  {}".format(n, t["title"]))
+    prompt = "Type (number or name{}): ".format(", Enter for " + find(reg, default, TYPE)["title"] if default else "")
+    while True:
+        try:
+            answer = read_line(prompt).strip()
+        except EOFError:
+            print()
+            return ""
+        if not answer and default:
+            slug = default
+        elif answer.isdigit() and 1 <= int(answer) <= len(types):
+            slug = types[int(answer) - 1]["slug"]
+        else:
+            hit = lookup(reg, answer, TYPE)
+            slug = hit["slug"] if hit and hit.get("active", True) else ""
+        if slug:
+            write_meta(path, front=slug)
+            return slug
+        print("Not one of the types: a number from the list, or its name. A new one: claude-type add \"<title>\".")
+
+
 def pick(path, project=None, type_=None):
-    """Choose a new request's project and type and set them. Never fails: with no list, or
-    nothing that fits, the request goes to the fallback (or is left without one)."""
+    """Set a new request's project and type. The project: PROJECT if given, else the ticket's
+    last one, else the model's pick, else the fallback. The type: TYPE if given, else the one
+    already in .session.json (claude-new asked for it), else none. Never fails."""
     reg = read()
     if not reg["projects"]:
         return None
     meta = read_meta(path)
     ticket = meta.get("ticket")
     p = find(reg, project, PROJECT)["slug"] if project else from_ticket(ticket, reg, PROJECT)
-    t = find(reg, type_, TYPE)["slug"] if type_ else from_ticket(ticket, reg, TYPE)
-    if not p or (not t and reg["types"]):
-        mp, mt = from_model(meta, reg, need_project=not p, need_type=not t)
-        p, t = p or mp, t or mt
-    missing = [k["word"] for k, v in ((PROJECT, p), (TYPE, t)) if not v and entries(reg, k)]
-    p, t = p or fallback(reg, PROJECT), t or fallback(reg, TYPE)
-    if missing:
-        print("No {} fits, so the fallback. If it needs a new one: claude-{} add \"<title>\", then "
-              "claude-{} set <name>.".format(" or ".join(missing), missing[0], missing[0]))
+    p = p or from_model(meta, reg)
+    if not p:
+        p = fallback(reg, PROJECT)
+        print("No project fits, so the fallback. If it needs a new one: claude-project add \"<title>\", "
+              "then claude-project set <name>.")
+    hit = find(reg, type_, TYPE) if type_ else CA.type_of(meta, reg)
+    t = hit["slug"] if hit else ""
+    if not t and reg["types"]:
+        print("No type: claude-type set <name> in the request folder.")
     write_meta(path, **{k: v for k, v in (("project", p), ("front", t)) if v})
     meta = read_meta(path)
     remember(ticket, **{k: v for k, v in (("project", p), ("type", t)) if v})
@@ -514,7 +541,7 @@ def words(key):
 
 def first_list():
     """The first entries from the config: each CWS_PROJECTS entry plus Ad hoc (the fallback, as
-    before 4.0); or each CWS_TYPES type, the last one the fallback (as before 4.0)."""
+    before 4.0); or each CWS_TYPES type, with no fallback."""
     out = []
     if K is PROJECT:
         for slug in words("CWS_PROJECTS"):
@@ -526,7 +553,7 @@ def first_list():
     else:
         for t in words("CWS_TYPES"):
             out.append({"slug": slugify(t), "title": t.replace("-", " ").capitalize(), "aliases": [], "active": True})
-        fb = out[-1]["slug"] if out else ""
+        fb = ""             # no fallback type: the model always picks the closest one
     seen, unique = set(), []
     for p in out:
         if p["slug"] not in seen:
@@ -557,7 +584,7 @@ def main(argv=None, kind=None):
     p = argparse.ArgumentParser(prog=K["cmd"], description=doc.split("\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", nargs="?", default="list",
-                   choices=["list", "add", "rename", "retire", "merge", "init", "set", "pick", "backfill", "undo"])
+                   choices=["list", "add", "rename", "retire", "merge", "init", "set", "pick", "ask", "backfill", "undo"])
     p.add_argument("args", nargs="*")
     p.add_argument("--section", default="", help="with add: Projects, Issues or Support & requests")
     p.add_argument("--force", action="store_true", help="with add: add a near-copy anyway")
@@ -585,6 +612,8 @@ def main(argv=None, kind=None):
         set_value(request_dir(a.dir), " ".join(a.args))
     elif a.action == "pick":
         pick(request_dir(a.dir), a.project or None, a.type or None)
+    elif a.action == "ask":
+        ask_type(request_dir(a.dir))
     elif a.action == "backfill":
         backfill(a.args[0], a.apply)
     else:

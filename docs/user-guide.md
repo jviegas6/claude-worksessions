@@ -52,7 +52,8 @@ Rename, merge or retire to taste (section 4). Pick your app in `_config/config.e
 claude-new "vnet peering issue"
 ```
 
-It asks for the Jira ticket (Enter for none), creates the folder, gives it a project and a type, and opens it
+It asks for the Jira ticket (Enter for none) and the type (a number from the list; Enter takes the
+ticket's last type), creates the folder, gives it a project and opens it
 in the app with a first message that states the goal. Nothing else is asked.
 
 ```sh
@@ -86,9 +87,10 @@ a running thread carries on). Names can be a slug, a title or an alias, in any c
 
 Both lists can grow, but only through `add`, which stops a title that is malformed, a near-copy
 of an existing one (case, plurals, "ad hoc" spellings and close spellings count as the same), or
-one too many (`CWS_PROJECTS_MAX`, 20; `CWS_TYPES_MAX`, 12). The agent never adds one: when nothing
-fits, a new request goes to the fallback (`Ad hoc`, and the last type) and you're told the `add`
-command to run.
+one too many (`CWS_PROJECTS_MAX`, 20; `CWS_TYPES_MAX`, 12). The agent never adds one. The model
+picks only the project: when nothing fits, a new request goes to the fallback (`Ad hoc`) and
+you're told the `add` command to run. The type is always yours: when none fits, `claude-type add`
+one.
 
 A project's `section` (Projects, Issues, Support & requests) is where its work goes in the weekly
 report. Requests from before 4.0 keep their values: an ad-hoc request of type `data` stays

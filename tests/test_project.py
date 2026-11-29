@@ -54,7 +54,7 @@ def placed(home):
 def test_init_seeds_both_lists_from_the_config(proj, capsys):
     reg = proj.read()
     assert slugs(proj) == ["contact360", "new-data-sources", "ad-hoc"] and reg["fallback"] == "ad-hoc"
-    assert slugs(proj, "types") == ["data", "access", "investigation"] and reg["type_fallback"] == "investigation"
+    assert slugs(proj, "types") == ["data", "access", "investigation"] and reg["type_fallback"] == ""
     by = {p["slug"]: p for p in reg["projects"]}
     assert by["new-data-sources"]["title"] == "New Data Sources" and by["ad-hoc"]["title"] == "Ad hoc"
     assert {p["slug"]: p["title"] for p in reg["types"]}["access"] == "Access"
@@ -126,7 +126,10 @@ def test_types_have_their_own_checks_and_cap(typ, monkeypatch, capsys):
     assert typ.cap() == 12
     typ.show(typ.read())
     out = capsys.readouterr().out
-    assert "section" not in out and "job-errors" in out and "fallback" in out
+    assert "section" not in out and "job-errors" in out and "fallback" not in out
+    reg = typ.read()
+    reg["type_fallback"] = "investigation"                   # one set by hand still holds
+    typ.write(reg)
     with pytest.raises(SystemExit, match="fallback type"):
         typ.retire("investigation")
     assert slugs(typ) == ["contact360", "new-data-sources", "ad-hoc"]     # the projects are untouched
@@ -196,35 +199,54 @@ def test_a_failing_app_is_reported_not_fatal(home, proj, monkeypatch, capsys):
     assert "the app didn't take the change (exit); the request is still contact360" in capsys.readouterr().err
 
 
-def test_pick_order_hint_ticket_model_fallback(home, proj, monkeypatch, capsys):
+def test_pick_project_order_hint_ticket_model_fallback(home, proj, monkeypatch, capsys):
     asked = []
-    monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: asked.append(prompt) or "new-data-sources access\n")
+    monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: asked.append(prompt) or "new-data-sources\n")
     a = request(home, "09-00-00_a", ticket="BTPA-1")
     proj.pick(str(a), "Contact360", "data")                  # given: nobody asked
     assert (meta(a)["project"], meta(a)["front"]) == ("contact360", "data") and not asked
-    b = request(home, "09-05-00_b", ticket="BTPA-1")
-    proj.pick(str(b))                                        # the ticket's last ones
-    assert (meta(b)["project"], meta(b)["front"]) == ("contact360", "data") and not asked
-    assert "Heading: contact360/data" in capsys.readouterr().out
-    c = request(home, "09-10-00_c", name="grant access to the SP")
-    proj.pick(str(c), type_="investigation")                 # the model, for the project only
-    assert (meta(c)["project"], meta(c)["front"]) == ("new-data-sources", "investigation")
+    b = request(home, "09-05-00_b", ticket="BTPA-1", front="access")
+    proj.pick(str(b))                                        # the ticket's last project; the type asked
+    assert (meta(b)["project"], meta(b)["front"]) == ("contact360", "access") and not asked
+    assert "Heading: contact360/access" in capsys.readouterr().out
+    c = request(home, "09-10-00_c", name="grant access to the SP", front="access")
+    proj.pick(str(c))                                        # the model, for the project only
+    assert (meta(c)["project"], meta(c)["front"]) == ("new-data-sources", "access")
     assert "contact360: Contact360" in asked[0] and "ad-hoc:" not in asked[0] and "grant access" in asked[0]
-    assert "(none: answer none)" in asked[0]                 # the type was given
-    d = request(home, "09-12-00_d")
-    proj.pick(str(d))                                        # the model, for both, one call
-    assert (meta(d)["project"], meta(d)["front"]) == ("new-data-sources", "access") and len(asked) == 2
-    assert "data: Data" in asked[1] and "investigation:" not in asked[1]
+    assert "Types" not in asked[0] and "access: Access" not in asked[0]       # never the type
     monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: "something new")
-    e = request(home, "09-15-00_e")
-    proj.pick(str(e))                                        # nothing fits: the fallbacks, and a hint
-    assert (meta(e)["project"], meta(e)["front"]) == ("ad-hoc", "investigation")
-    assert "No project or type fits, so the fallback" in capsys.readouterr().out
-    monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: "contact360 none")
-    f = request(home, "09-20-00_f")
-    proj.pick(str(f))
-    assert (meta(f)["project"], meta(f)["front"]) == ("contact360", "investigation")
-    assert "No type fits" in capsys.readouterr().out
+    d = request(home, "09-15-00_d")
+    proj.pick(str(d))                                        # nothing fits: the fallback; no type: told
+    assert meta(d)["project"] == "ad-hoc" and "front" not in meta(d)
+    out = capsys.readouterr().out
+    assert "No project fits, so the fallback" in out and "No type: claude-type set" in out
+
+
+def test_ask_type(home, proj, capsys):
+    d = request(home, ticket="BTPA-1")
+    answers = iter(["", "nope", "0", "2"])
+    assert proj.ask_type(str(d), lambda prompt: next(answers)) == "access"   # no default: Enter re-asks
+    out = capsys.readouterr().out
+    assert "   1  Data" in out and "   3  Investigation" in out and out.count("Not one of the types") == 3
+    assert meta(d)["front"] == "access"
+    proj.remember("BTPA-1", type="investigation")
+    e = request(home, "10-05-00_e", ticket="BTPA-1")
+    seen = []
+    assert proj.ask_type(str(e), lambda prompt: seen.append(prompt) or "") == "investigation"
+    assert "Enter for Investigation" in seen[0]
+    f = request(home, "10-10-00_f")
+    assert proj.ask_type(str(f), lambda prompt: "data") == "data"             # by name
+    g = request(home, "10-15-00_g")
+    def eof(prompt):
+        raise EOFError
+    assert proj.ask_type(str(g), eof) == "" and "front" not in meta(g)
+
+
+def test_ask_type_without_types(home, proj):
+    reg = proj.read()
+    reg["types"] = []
+    proj.write(reg)
+    assert proj.ask_type(str(request(home)), lambda prompt: "data") == ""
 
 
 def test_pick_never_fails(home, proj, monkeypatch):
@@ -233,7 +255,7 @@ def test_pick_never_fails(home, proj, monkeypatch):
     monkeypatch.setattr(proj.CA, "llm", boom)
     d = request(home)
     proj.pick(str(d))
-    assert (meta(d)["project"], meta(d)["front"]) == ("ad-hoc", "investigation")
+    assert meta(d)["project"] == "ad-hoc" and "front" not in meta(d)
 
 
 def test_pick_without_a_list_leaves_the_request_alone(home):
@@ -242,28 +264,29 @@ def test_pick_without_a_list_leaves_the_request_alone(home):
     assert mod.pick(str(d)) is None and "project" not in meta(d)
 
 
-def test_pick_without_types_sets_only_the_project(home, proj, monkeypatch):
+def test_pick_without_types_sets_only_the_project(home, proj, monkeypatch, capsys):
     reg = proj.read()
-    reg["types"], reg["type_fallback"] = [], ""
+    reg["types"] = []
     proj.write(reg)
     monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: "contact360")
     d = request(home)
     assert proj.pick(str(d)) == ("contact360", "")
     assert "front" not in meta(d) and placed(home) == ["{} contact360 [] Contact360".format(d)]
+    assert "No type" not in capsys.readouterr().out
 
 
-def test_pick_with_broken_fallbacks(home, proj, monkeypatch):
+def test_pick_with_a_broken_fallback(home, proj, monkeypatch):
     reg = proj.read()
-    reg["fallback"], reg["type_fallback"] = "gone", "gone"
+    reg["fallback"] = "gone"
     proj.write(reg)
     monkeypatch.setattr(proj.CA, "llm", lambda prompt, **kw: "none")
     d = request(home)
     assert proj.pick(str(d)) == ("", "") and "project" not in meta(d) and "front" not in meta(d)
 
 
-def test_from_model_with_only_the_fallbacks(home, proj):
+def test_from_model_with_only_the_fallback(home, proj):
     reg = {"fallback": "ad-hoc", "projects": [{"slug": "ad-hoc", "title": "Ad hoc", "active": True}], "types": []}
-    assert proj.from_model({}, reg) == ("", "")
+    assert proj.from_model({}, reg) == ""
 
 
 def test_ticket_index_skips_non_tickets_and_retired(home, proj):
@@ -334,6 +357,9 @@ def test_merge_moves_requests_and_keeps_old_names(home, proj, capsys):
 
 def test_merge_types_moves_the_fallback_too(home, typ, capsys):
     a = request(home, "09-00-00_a", project="contact360", front="investigation")
+    reg = typ.read()
+    reg["type_fallback"] = "investigation"
+    typ.write(reg)
     typ.merge("investigation", "data", apply=True)
     assert typ.read()["type_fallback"] == "data" and meta(a)["front"] == "data"
     assert "Undo the moves: claude-type undo" in capsys.readouterr().out
@@ -376,6 +402,12 @@ def test_main_lists_and_checks_arguments(home, proj, capsys):
         proj.request_dir(str(home))
     load_script("claude-type").main([])
     assert "investigation" in capsys.readouterr().out
+    e = request(home, "10-30-00_e")
+    ct = load_script("claude-type")
+    ct.CP.input = lambda prompt: "1"            # what `claude-type ask` reads from the terminal
+    ct.CP.ask_type.__defaults__ = (ct.CP.input,)
+    ct.main(["ask", "--dir", str(e)])
+    assert meta(e)["front"] == "data"
 
 
 def test_broken_files_read_as_empty(home, proj):

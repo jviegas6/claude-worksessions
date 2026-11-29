@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""claude-type: the type list, and which type a request is. The same commands as claude-project
+(list, add, rename, retire, merge, init, set, backfill, undo): see claude-project --help."""
+
+import importlib.machinery
+import importlib.util
+import os
+
+
+def load_project():
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "claude-project")
+    if not os.path.isfile(path):
+        path = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude-project")
+    loader = importlib.machinery.SourceFileLoader("claude_project", path)
+    spec = importlib.util.spec_from_loader("claude_project", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+CP = load_project()
+
+
+def main(argv=None):
+    CP.main(argv, kind=CP.TYPE)
+
+
+if __name__ == "__main__":
+    main()

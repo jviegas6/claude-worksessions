@@ -224,20 +224,19 @@ def judge_one(session, role, model):
     err = ""
     for _ in range(2):
         try:
-            r = subprocess.run(["claude", "-p", "--model", model, "--no-session-persistence"], input=prompt,
-                               capture_output=True, text=True, cwd=HOME, timeout=600)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            err = str(exc)
+            out = CA.llm(prompt, timeout=600, model=model)
+        except (OSError, subprocess.SubprocessError) as exc:
+            err = str(exc)[-300:]
             continue
-        m = re.search(r"\[.*\]", r.stdout or "", re.S)
-        if r.returncode == 0 and m:
+        m = re.search(r"\[.*\]", out or "", re.S)
+        if m:
             try:
                 verdicts = json.loads(m.group(0))
                 if isinstance(verdicts, list):
                     return verdicts
             except ValueError:
                 pass
-        err = (r.stderr or r.stdout or "")[-300:]
+        err = (out or "")[-300:]
     return {"error": err}
 
 
@@ -350,7 +349,7 @@ def main(argv=None):
     when.add_argument("--days", type=int, default=7, help="the last N days (default 7)")
     when.add_argument("--week", nargs="?", const="", metavar="DATE", help="the week containing DATE (default: last week)")
     ap.add_argument("--no-judge", action="store_true", help="count the signals only; no Claude calls")
-    ap.add_argument("--model", default="sonnet", help="model for the judge (default: sonnet)")
+    ap.add_argument("--model", default="sonnet", help="model for the judge when CWS_LLM_CMD isn't set (default: sonnet)")
     ap.add_argument("--out", help="write the report here instead of _audit/quality/")
     args = ap.parse_args(argv)
 

@@ -16,7 +16,7 @@
 
 A sync gives every request folder's project the title "TICKET · YYYY-MM-DD · name" from its
 .session.json, and removes projects that have no threads and whose folder has been idle for
---days days (CWS_T3_IDLE_DAYS, 14), unless the request is waiting on someone. Projects with
+--days days (CWS_T3_IDLE_DAYS, 14). Projects with
 threads are never removed: T3 can only do that by deleting the threads. Projects outside the
 request folders (repos, the work root itself) are left alone.
 
@@ -175,11 +175,6 @@ def last_activity(path):
     return max(times) if times else 0.0
 
 
-def waiting(path):
-    w = meta(path).get("waiting")
-    return isinstance(w, dict) and w.get("on") in ("me", "other")
-
-
 def projects():
     """Live T3 projects: (id, title, folder, threads)."""
     db = t3_db()
@@ -209,7 +204,7 @@ def plan(days, now=None):
             continue
         new = title(folder)
         idle = (now - last_activity(folder)) / 86400
-        if threads == 0 and idle >= days and not waiting(folder):
+        if threads == 0 and idle >= days:
             out.append({"action": "remove", "project_id": pid, "path": folder, "old": old,
                         "why": "no threads, idle {:.0f} days".format(idle)})
         elif old != new:
@@ -321,18 +316,7 @@ def model_selection():
 
 def kickoff_prompt(path):
     """The first message of a request's thread, from its .session.json."""
-    d = meta(path)
-    head = " · ".join(p for p in ("Ticket: " + (d.get("ticket") or "?"),
-                                  "Type: " + d["task_type"] if d.get("task_type") else "",
-                                  "Project: " + d["project"] if d.get("project") else "",
-                                  "Request type: " + d["front"] if d.get("front") else "") if p)
-    lines = ["New request opened by claude-new.", head,
-             "Goal: " + (d.get("goal") or d.get("name") or os.path.basename(path).split("_", 1)[-1])]
-    if (d.get("done_when") or "").strip():
-        lines.append("Done when: " + d["done_when"].strip())
-    lines.append("Read .session.json, and thread.md if there is one. Reply in one line with the goal as "
-                 "you understand it and anything unclear about it, then wait for my instructions.")
-    return "\n".join(lines)
+    return CA.kickoff_prompt(path, meta(path))
 
 
 def open_in_t3(path, prompt=None, kickoff=False):

@@ -1,313 +1,179 @@
 # claude-worksessions — User guide
 
-How to use claude-worksessions day to day, organised by task. For every flag of every command
-see [Commands](commands.md). For how it works inside see the [High-Level Design](hld.md) and
-the [Low-Level Design](lld.md).
+How to use claude-worksessions day to day, by task. Every flag of every command is in
+[Commands](commands.md); how it works inside is in the [High-Level Design](hld.md) and the
+[Low-Level Design](lld.md).
 
 - [1. What it gives you](#1-what-it-gives-you)
 - [2. Installing and first setup](#2-installing-and-first-setup)
 - [3. Starting a piece of work](#3-starting-a-piece-of-work)
-- [4. Working in a session](#4-working-in-a-session)
+- [4. Projects and types](#4-projects-and-types)
 - [5. Coming back to work](#5-coming-back-to-work)
-- [6. Working from VS Code](#6-working-from-vs-code)
-- [7. Finding past work](#7-finding-past-work)
-- [8. Where your time went: the audit](#8-where-your-time-went-the-audit)
-- [9. Skills: the weekly review and others](#9-skills-the-weekly-review-and-others)
-- [10. Improving how you prompt](#10-improving-how-you-prompt)
-- [11. Tidying up](#11-tidying-up)
-- [12. Sharing results by email](#12-sharing-results-by-email)
-- [13. Claude logins and where a request opens](#13-claude-logins-and-where-a-request-opens)
-- [14. Updating, moving computer, uninstalling](#14-updating-moving-computer-uninstalling)
-- [15. Troubleshooting](#15-troubleshooting)
+- [6. Finding past work](#6-finding-past-work)
+- [7. Where your time went: the audit](#7-where-your-time-went-the-audit)
+- [8. Skills: the weekly review and others](#8-skills-the-weekly-review-and-others)
+- [9. Improving how you prompt](#9-improving-how-you-prompt)
+- [10. Sharing results by email](#10-sharing-results-by-email)
+- [11. The app, the model and the login](#11-the-app-the-model-and-the-login)
+- [12. Updating, moving computer, uninstalling](#12-updating-moving-computer-uninstalling)
+- [13. Troubleshooting](#13-troubleshooting)
 
 ---
 
 ## 1. What it gives you
 
-claude-worksessions wraps Claude Code so that every piece of work is organised, findable and
-accounted for, without you maintaining anything by hand:
-
-| You get | Because |
-|---|---|
-| **One folder per request**, `YYYY/MM/DD/HH-mm-ss_slug/`, holding notes, scripts and outputs | `claude-new` creates it and opens it in T3 Code, or the app `CWS_OPEN_CMD` names |
-| **The ticket, task type and goal recorded** with each piece of work | `claude-new` asks for them and writes `.session.json` |
-| **Every Claude login's sessions** (a subscription, a company gateway) in one audit and search | `CWS_CLAUDE_HOMES`; the app (T3 Code) picks the login |
-| **Your time** per day, week or month, per ticket and task type | `claude-audit` reads the Claude transcripts |
-| **Search** across every past session | `claude-search` |
-| **A daily recap and a weekly tracker** filled from Claude, Teams, calendar, mail and Jira | a skill you install separately (e.g. `weekly-review`), on top of `claude-audit` |
-| **Guard rails** on how Claude works: asks when a request is vague or something doesn't exist; stays on the request | the prompt-quality hooks and `claude-guard` |
-| **A sidebar in VS Code** listing requests and sessions, each session in its own tab | the Work sessions extension |
-
-The *work root* (for example a `work_sessions` folder in OneDrive) holds all of it, so it
-syncs to your other machines.
-
----
+- **One folder per request**, `YYYY/MM/DD/HH-mm-ss_slug/`, with a `.session.json` holding its
+  ticket, project and type. Everything the agent writes for the request goes there.
+- **A project and a type**, each from a list you control: `claude-new` picks both, and T3 shows
+  the request under the heading `project/type` (`contact360/data`, `ad-hoc/access`).
+- **Search** across every past session, by ticket or by what was said.
+- **An audit** of where your time went, per day, week and month, and the weekly review and
+  report built on it.
+- **A retrospective** on your prompts: where work stalled, and a better way to ask.
+- **Any app and any model**: T3 Code and Paseo come preset; another app or another provider's
+  CLI is a config line.
 
 ## 2. Installing and first setup
 
+See the [README](../README.md#install). Then build your two lists:
+
 ```sh
-git clone https://github.com/jviegas6/claude-worksessions.git ~/Repos/claude-worksessions
-cd ~/Repos/claude-worksessions
-./install.sh
-source ~/.zshrc
+claude-project init            # a first project list from your config: shows it, writes nothing
+claude-project init --apply    # write it to _config/projects.json
+claude-type init --apply       # the same for the types
 ```
 
-The installer asks, once:
-
-1. **Where the work root goes.** Choose a synced folder if you use more than one machine.
-2. **Your organisation, role, time zone and an example ticket key** (such as `PROJ-123`).
-   These go into the skills and the `CLAUDE.md` every session reads.
-3. **Your Claude config dirs**: where each Claude login keeps its sessions (`~/.claude`, or the
-   dirs T3 Code's providers use), so the audit and search see all of them.
-
-It installs what's missing (Homebrew packages on a Mac, apt/dnf/pacman/zypper on Linux). Signing
-in to Claude is done in the app that runs it — T3 Code, an IDE, or `claude`.
-
-Then fill in two files in `<work root>/_config/`:
-
-| File | What to put there |
-|---|---|
-| `context.md` | The stable facts Claude would otherwise rediscover every time: tenants, subscriptions, workspaces, repos, naming quirks, how you like answers. No secrets. Run `./install.sh` again after editing it, so it's copied into the work root's `CLAUDE.md`. |
-| `review-rules.md` | Only if you use the weekly review: your default task for unticketed work, epics that catch a programme's work, tickets to ignore. |
-
-Everything else in [Configuration](configuration.md) has sensible defaults.
-
----
+Rename, merge or retire to taste (section 4). Pick your app in `_config/config.env`
+(`CWS_APP="t3"` or `"paseo"`) and re-run `./install.sh` so `CLAUDE.md` gets the app's rules.
 
 ## 3. Starting a piece of work
 
-Start every request with `claude-new`:
-
 ```sh
-claude-new -t PROJ-123 "vnet peering issue"
+claude-new "vnet peering issue"
 ```
 
-It asks for anything you didn't give:
-
-| Question | Answer with |
-|---|---|
-| Jira ticket | `PREFIX-123`, or `Other` when there's none (mandatory) |
-| Task type | what kind of work *starts* this (permissions, job errors, new features…). Enter takes the suggestion |
-| Goal | what the session should deliver. Enter uses the name |
-| Done when | how you'll know it's finished. Optional |
-| Count it in the review? | Enter for yes. `n` (or `-n`) for experiments you don't want in your time report |
-
-It then creates the folder, records all of that in `.session.json`, moves you into it and
-opens it with `CWS_OPEN_CMD` — by default in T3 Code, with a first thread that confirms the goal.
-The folder is announced as, for example,
-`→ PROJ-123  [job errors]  2026/09/27/14-05-00_vnet-peering-issue`.
-
-Shortcuts:
+It asks for the Jira ticket (Enter for none), creates the folder, gives it a project and a type, and opens it
+in the app with a first message that states the goal. Nothing else is asked.
 
 ```sh
-claude-new PROJ-123 cost pipeline          # a ticket-shaped first word is the ticket
-claude-new -t Other -T tooling -g "list the job's sources" quick check
-claude-new --prompt /weekly-review weekly  # start straight into a skill
+claude-new PROJ-123 cost pipeline            # a ticket-shaped first word is the ticket
+claude-new -A contact360 "dedupe accounts"   # its project, instead of the pick
+claude-new -A "Ad hoc" -F access "grant X"   # its project and type
+claude-new -n "try the new CLI"              # keep it out of the audit and the review
+claude-new --prompt /weekly-review weekly    # start straight into a skill
 ```
 
-**The task type is the trigger, not the detours.** A job error that needs an investigation,
-a permission change and a documentation update is `job errors` throughout.
+With a ticket that already has a request from the last two weeks, it offers to continue there.
+A clearly separate piece of work gets its own `claude-new`: a clean folder keeps both findable.
 
----
-
-## 4. Working in a session
-
-Work as you normally would with Claude. A few things happen on their own:
-
-- **Everything Claude writes for this request belongs in the request folder.** The work root's
-  `CLAUDE.md` tells it so.
-- **Vague first requests** ("check the permissions") get a nudge for Claude to ask you one or
-  two questions before doing substantial work.
-- **When something turns out not to exist** (a table, a group, a resource), Claude is told to
-  confirm the name and environment with you instead of hunting for alternatives.
-- **claude-guard**, when switched on, keeps the session on its goal. It flags a prompt that
-  starts a new objective, work in another request's folder, and repeated calls. See the
-  [claude-guard user guide](guard/user-guide.md).
-
-When the work **changes kind** (what looked like a job error was really a permissions
-request), change the type:
+## 4. Projects and types
 
 ```sh
-claude-type permissions            # this session only
-claude-type --folder permissions   # the folder's default
+claude-project                                # the project list
+claude-project add "Ad hoc Data Issues" --section Issues
+claude-project rename new-data-sources "Data Sources Onboarding"
+claude-project merge bi-migration architecture --apply
+claude-project retire bi-migration
+claude-project set Contact360                 # this request's project
+
+claude-type                                   # the type list
+claude-type add "Job errors"
+claude-type set networking                    # this request's type
 ```
 
-When the **objective changes on purpose**, re-anchor it:
+A request sits in T3 under `project/type`; `set` on either moves it there (within 15 minutes, and
+a running thread carries on). Names can be a slug, a title or an alias, in any case.
 
-```sh
-claude-goal "survey the access-control options" --done "a comparison table"
-```
+Both lists can grow, but only through `add`, which stops a title that is malformed, a near-copy
+of an existing one (case, plurals, "ad hoc" spellings and close spellings count as the same), or
+one too many (`CWS_PROJECTS_MAX`, 20; `CWS_TYPES_MAX`, 12). The agent never adds one: when nothing
+fits, a new request goes to the fallback (`Ad hoc`, and the last type) and you're told the `add`
+command to run.
 
-When it's really **a separate piece of work**, start a new request with `claude-new` instead.
-A clean folder and context keep both findable.
-
----
+A project's `section` (Projects, Issues, Support & requests) is where its work goes in the weekly
+report. Requests from before 4.0 keep their values: an ad-hoc request of type `data` stays
+under `ad-hoc/data`.
 
 ## 5. Coming back to work
 
 | To… | Do |
 |---|---|
-| jump to a request folder | `ws` (fuzzy search, newest first). `ws -c` opens it in VS Code, `ws -o` in Finder, `ws -y` in yazi |
-| resume a session | in T3 Code, its thread; in a terminal, the line `claude-search` prints (`cd … && claude --resume <id>`), or `claude-resume` for Claude's picker |
+| resume a session | in the app; or the line `claude-search` prints (`cd … && claude --resume <id>`) |
 | see your latest sessions | `claude-sessions` (the last 30), `claude-sessions -a` for all |
 | list recent requests with their tickets | `claude-new -l` |
 
-The audit, search and `claude-sessions` see the sessions of every Claude login listed in
-`CWS_CLAUDE_HOMES`.
-
----
-
-## 6. Working from VS Code
-
-If you use VS Code, open **one window on the work root** and use the **Work sessions** sidebar
-(the history icon):
-
-- **Requests and their sessions**, grouped by day or ticket, or as a flat list of recent
-  sessions. Sort by last activity, start time or name.
-- **Click a session** to open it in an editor tab running `claude-resume` in its own folder and
-  on the Claude login it ran on, so requests sit side by side.
-- **+** at the top starts a new request (`claude-new` in a tab). **+** on a request starts a
-  new session in it.
-- **Files** under a request lists the folder's files. Click to open (Markdown in the preview).
-  Requests with no session yet show too.
-- **Search box**: type to filter by title, prompts, ticket, type, folder or file names.
-  Press Enter to run `claude-search`, which also searches inside conversations. When the search
-  narrows a request's files, the label says so (`Files 1 of 4`).
-- **Funnel**: filter by day, ticket, or whether a session left artifacts.
-- **Pin** requests or sessions to keep them at the top. Pins sync with the work root.
-- **Right-click** for: set task type, reveal in Finder, delete a session with no value, copy a
-  Markdown file for email.
-- **Command Palette → Work sessions**: audit, search, go to request, run a skill, resume by id.
-
-If you prefer one window per request, `ws -c` opens the request folder itself; set
-`CWS_OPEN_CMD="code {dir}"` to have `claude-new` do that for every new request.
-
----
-
-## 7. Finding past work
+## 6. Finding past work
 
 ```sh
 claude-search PROJ-123
 claude-search "vnet peering" --from 2026-09-01
-claude-search "why did the nightly load fail" --ai     # Claude judges relevance
+claude-search "why did the nightly load fail" --ai     # the model judges relevance
 ```
 
-Results are ranked across session titles, your prompts, Claude's replies, commands that were
-run, and linked meetings and mail. Each comes with the command to resume it, and you can
-pick one to resume straight away. `--csv FILE` exports the list.
+Results are ranked across session titles, your prompts, the agent's replies, commands that were
+run, and linked meetings and mail. Pick one and it opens in the app (`CWS_RESUME_CMD`); `--cli`
+resumes it in the terminal. `--csv FILE` exports the list.
 
-In VS Code, press Enter in the sidebar's search box to do the same.
-
----
-
-## 8. Where your time went: the audit
+## 7. Where your time went: the audit
 
 ```sh
 claude-audit                    # this week, one row per task and ticket
 claude-audit --day              # today
 claude-audit --month 2026-09    # a month
 claude-audit --from 2026-09-01 --to 2026-09-15 --detail   # every activity behind the numbers
-claude-audit --week --by-type   # hours per task type
 claude-audit --week --copy      # onto the clipboard, in your tracker's columns
 claude-audit --week --csv       # a CSV in <work root>/_audit/
 ```
 
-Time is measured from the Claude transcripts: the time you actually worked, with long stalls
-capped. Meetings, mail and chats saved by your skills (day files) are merged in. The
-ticket and type of each session come from its `.session.json`, which is why sessions
-should start with `claude-new`.
+Time is measured from the transcripts: the time you actually worked, with long stalls capped.
+Meetings, mail and chats your skills saved are merged in. A session's ticket and project come
+from its `.session.json`, which is why work starts with `claude-new`. Sessions started with
+`-n` (or listed in `_audit/no-audit.txt`) are left out; `claude-search` still finds them.
 
-Sessions started with `claude-new -n` (or listed in `_audit/no-audit.txt`) are left out.
-`claude-search` still finds them.
+## 8. Skills: the weekly review and others
 
----
-
-## 9. Skills: the weekly review and others
-
-This package ships no skills since 3.0.0. Keep yours where you manage them (e.g. a Skillshare
-source) and install them into your Claude config dirs; they read `~/.config/claude-worksessions/config.env`.
-Start one in its own request so it gets a folder, ticket and type:
+The package ships no skills. Keep yours where you manage them (e.g. a Skillshare source); they read
+`~/.config/claude-worksessions/config.env`. Start one in its own request:
 
 ```sh
-claude-new --prompt /weekly-review -t Other "weekly review"
+claude-new --prompt /weekly-review "weekly review"
 ```
 
-In VS Code: Command Palette → *Work sessions: Run skill…* lists the skills in your Claude config dirs.
-
 A weekly-review skill writes day files (`claude-audit --schema`) and drives `claude-audit
---propose / --apply / --reconcile / --report`; its decisions live in the ledger. Skills that read
-Teams, mail or Jira need the Microsoft 365 and Atlassian connectors, which come with your Claude
-account. House rules for the review go in `_config/review-rules.md`.
+--propose / --apply / --reconcile / --report`; its decisions live in the ledger. House rules go in
+`_config/review-rules.md`.
 
----
-
-## 10. Improving how you prompt
+## 9. Improving how you prompt
 
 ```sh
 claude-retro                 # the last 7 days
 claude-retro --week          # last week
-claude-retro --no-judge      # just count the friction, no Claude calls
+claude-retro --no-judge      # just count the friction, no model calls
 ```
 
-`claude-retro` finds where work stalled: something that didn't exist, a correction ("no, I
-meant…"), an interruption, a rejected tool call, a reversal, a clarifying question. It ties
-each to the prompt before it, and has Claude judge whether the prompt caused it and write a
-better one. The report and a week-by-week trend go to `<work root>/_audit/quality/`. Habits
-worth keeping belong in `_config/context.md`.
+It finds where work stalled (something that didn't exist, a correction, an interruption, a rejected
+call, a reversal, a clarifying question), ties each to the prompt before it, and has the model
+judge whether the prompt caused it and write a better one. The report and a week-by-week trend go
+to `<work root>/_audit/quality/`. Habits worth keeping belong in `_config/context.md`.
 
-For keeping sessions on their goal as you work, see [claude-guard](guard/user-guide.md).
-
----
-
-## 11. Tidying up
-
-Test sessions and other noise can go to a bin you can restore from:
-
-```sh
-claude-delete <id> --check     # may it go, and what would that mean?
-claude-delete <id>             # say what goes, ask, then move it to the bin
-claude-delete --list           # what's in the bin
-claude-delete --restore <id>   # put it back
-claude-delete --empty          # delete everything in the bin for good
-```
-
-A session may go only when it has **no value**: none of the files it wrote still exist, or it
-was kept out of the review. Sessions booked by the weekly review, open in a Claude process,
-or written to in the last two minutes are never deleted. Files a session wrote are never
-touched.
-
-In VS Code: right-click a session → **Delete session…**. The **Deleted** group at the bottom
-lists the bin.
-
----
-
-## 12. Sharing results by email
+## 10. Sharing results by email
 
 ```sh
 claude-md-email findings.md          # formatted onto the clipboard: paste into Outlook
 claude-md-email findings.md --open   # open as a web page instead
 ```
 
-Black on white, Calibri, bordered tables, whatever your editor's theme. In VS Code: the
-envelope button on a Markdown file or its preview (**Copy for email**). In yazi: `Enter` on a
-`.md` opens it as HTML.
+## 11. The app, the model and the login
 
----
+- **The app** is three templates, preset by `CWS_APP` ([Configuration](configuration.md#the-app)).
+  T3 Code shows a request under its `project/type` heading through a `.git` pointer file; Paseo makes
+  each project a Paseo project and each request a workspace. Anything else is a line, e.g.
+  `CWS_OPEN_CMD="code {dir}"`.
+- **The model** for every model call is `CWS_LLM_CMD` ([Configuration](configuration.md#the-model)).
+- **The login** is the app's choice. `CWS_CLAUDE_HOMES` (default `~/.claude`) only says where the
+  transcripts are.
 
-## 13. Claude logins and where a request opens
-
-worksessions doesn't manage Claude logins any more (since 3.1.0). The app that runs Claude
-decides which one a session uses: in T3 Code, each provider under *Settings > Providers* is a
-login with its own config dir (a subscription, a company gateway), and T3 picks it per thread.
-
-- `CWS_CLAUDE_HOMES` lists those config dirs, so the audit, search and sidebar see every session.
-- `CWS_OPEN_CMD` is how `claude-new` opens a request: T3 Code by default. To use another app,
-  change that one line ([Configuration](configuration.md#how-a-request-opens)); no code changes.
-- Links an older release made between `~/.claude-*` dirs are left as they are.
-
----
-
-## 14. Updating, moving computer, uninstalling
+## 12. Updating, moving computer, uninstalling
 
 ```sh
 cd ~/Repos/claude-worksessions
@@ -316,26 +182,21 @@ cd ~/Repos/claude-worksessions
 ./install.sh --dry-run     # show what would change
 ```
 
-Your work root, `_config/`, Claude config dirs and history are never touched by an update.
+Your work root, `_config/`, Claude config dirs and history are never touched by an update. To move
+to a new computer see [New computer](new-computer.md). `./uninstall.sh` removes the commands and
+the shell block; the work root and Claude config dirs stay.
 
-To move to a new computer, see [New computer](new-computer.md). The short version: sync the
-work root, clone the repo, run `./install.sh` pointing at the existing `_config/config.env`,
-and sign in to Claude in the app you use.
-
-`./uninstall.sh` removes the commands, hooks, shell block and extension. Your work root and
-Claude config dirs stay.
-
----
-
-## 15. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | `claude-new: command not found` | open a new terminal, or `source ~/.zshrc` |
-| A session is missing from the audit or has no ticket | it didn't start with `claude-new`, or ran outside a request folder. Start sessions with `claude-new` |
-| Time shows under the wrong ticket or type | fix `.session.json` in the request folder (`claude-type` for the type); the audit re-reads it every time |
-| The VS Code sidebar is empty or stale | *Developer: Reload Window*; check `claudeWorksessions.sessionsCommand` points at `claude-sessions` |
-| A session is missing from search or the sidebar | its login's config dir isn't in `CWS_CLAUDE_HOMES` |
-| The weekly review can't see Teams, mail or Jira | sign in to the Claude login it runs under and check the connectors in Claude |
+| A session is missing from the audit or has no ticket | it didn't start with `claude-new`, or ran outside a request folder |
+| Time shows under the wrong ticket or project | fix the ticket in `.session.json`, or `claude-project set <name>`; the audit re-reads it every time |
+| A request is under the wrong heading in T3 | `claude-project set <name>` or `claude-type set <name>` in its folder |
+| A session is missing from search | its config dir isn't in `CWS_CLAUDE_HOMES` |
+| A new request has no project | no `_config/projects.json` yet: `claude-project init --apply`, `claude-type init --apply` |
+| `claude-paseo: the Paseo daemon isn't running` | `paseo daemon start`, from a clean login shell |
+| Paseo lists `ad-hoc--*.git` projects | T3's `.git` pointer files: `claude-area --dir DIR none` takes one out |
+| Old request folders are slow to read | the synced folder keeps them online-only: keep the work root on this device |
 | `claude-md-email` fails | install `pandoc`; on Linux, `wl-copy` or `xclip` for the clipboard |
-| Hooks feel wrong | `/hooks` in Claude Code lists them. For the guard, see its [troubleshooting](guard/user-guide.md#8-troubleshooting) |

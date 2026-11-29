@@ -855,15 +855,6 @@ def test_day_runs_joins_consecutive_days(mod):
     assert mod.day_runs([]) == ""
 
 
-def test_waiting_text(mod):
-    assert mod.waiting_text({}) == ""
-    assert mod.waiting_text({"waiting": {"on": "me", "who": "Ana", "what": "send the IP"}}) == \
-        "next step with me: send the IP (Ana)"
-    assert mod.waiting_text({"waiting": {"on": "other", "who": "Ana", "what": "confirm",
-                                         "since": "2026-09-08T10:00:00Z"}}) == "waiting on Ana: confirm since 8 Sep"
-    assert mod.waiting_text({"waiting_history": [{"until": "2026-09-09T10:00:00Z"}]}) == "settled 9 Sep"
-
-
 def test_next_version_never_overwrites(mod, tmp_path):
     p = tmp_path / "r.md"
     assert mod.next_version(str(p)) == str(p)
@@ -875,28 +866,23 @@ def test_next_version_never_overwrites(mod, tmp_path):
 def test_report_draft_sections_status_and_evidence(mod, world, monkeypatch, capsys):
     monkeypatch.setattr(mod, "USER_NAME", "Ana Lima")
     monkeypatch.setattr(mod, "REPORT_TO", "boss@x.com")
-    perm = world.root / "2026" / "09" / "07" / "10-00-00_storage-access" / ".session.json"
-    meta = json.loads(perm.read_text())
-    meta["waiting"] = {"on": "other", "who": "Ana", "what": "approve the grant", "since": "2026-09-08T12:00:00Z"}
-    perm.write_text(json.dumps(meta))
-    (perm.parent / "thread.md").write_text("# x\n\n## 2026-09-08 12:00 · waiting\n\nAsked Ana to approve.\n")
     run(mod, "--report", "2026-09-09", "--csv")
     out = capsys.readouterr().out
     assert "Wed 02 Sep to Tue 08 Sep 2026" in out and "Wed 09 Sep 2026" in out.split("Due:")[1].splitlines()[0]
     assert "Subject: Weekly Report - Ana Lima" in out and "To:      boss@x.com" in out
     draft = (world.audit_dir / "weekly-email" / "weekly-report_2026-09-09_draft.md").read_text()
     lines = draft.splitlines()
-    # a job error is an Issue, with its Jira status; access work is support, with its flag
+    # a job error is an Issue, with its Jira status; access work is support
     issues, support = lines.index("- Issues"), lines.index("- Support & requests")
     pipe = next(i for i, l in enumerate(lines) if "(DATA-1)" in l)
     assert issues < pipe < support and "Jira: DATA-1 In Progress" in lines[pipe] and "Worked Mon 7 Sep" in lines[pipe]
     grant = next(l for l in lines[support:] if "storage access" in l.lower())
-    assert "waiting on Ana: approve the grant since 8 Sep" in grant and "Worked Tue 8 Sep" in grant
+    assert "in progress" in grant and "Worked Tue 8 Sep" in grant
     assert "stand-up" not in draft.lower()
     assert "recurring meeting(s)" in out
     with open(world.audit_dir / "weekly-email" / "weekly-report_2026-09-09_evidence.csv") as fh:
         ev = list(csv.DictReader(fh))
-    assert any(r["last_note"] == "2026-09-08 12:00 · waiting Asked Ana to approve." for r in ev)
+    assert ev and "last_note" not in ev[0]
     # a second run keeps the first draft
     run(mod, "--report", "2026-09-09")
     assert (world.audit_dir / "weekly-email" / "weekly-report_2026-09-09_draft-v2.md").exists()
@@ -964,20 +950,14 @@ def test_pending_adrs_reads_the_register_table(mod, tmp_path):
 def test_gaps_markdown_sections(mod):
     md = mod.gaps_markdown([{"task": "BI Migration", "missing": ["HLD", "LLD"]}],
                            [{"adr": "ADR-0001", "title": "Use X", "status": "Proposed", "since": "2026-10-05", "age": 27}],
-                           [{"request": "Access", "who": "Ana", "what": "confirm", "since": "2026-10-21"}],
                            [{"key": "DATA-5", "summary": "Design the feed", "status": "To Do"}])
     assert "    - BI Migration: no HLD, LLD." in md
     assert "    - ADR-0001 Use X - Proposed since 2026-10-05 (27 days)." in md
-    assert "    - Access - Ana: confirm, since 2026-10-21." in md
     assert "    - DATA-5 Design the feed - To Do." in md
-    assert mod.gaps_markdown([], [], [], []) == ""
+    assert mod.gaps_markdown([], [], []) == ""
 
 
 def test_friday_drafts_guesses_decisions_and_gaps(mod, world, monkeypatch, capsys):
-    meta = world.root / "2026" / "09" / "07" / "10-00-00_storage-access" / ".session.json"
-    d = json.loads(meta.read_text())
-    d["waiting"] = {"on": "me", "who": "Ana", "what": "send the grant list", "since": "2026-09-08T10:00:00Z"}
-    meta.write_text(json.dumps(d))
     monkeypatch.setattr(mod, "load_jira", lambda path=None: [
         {"key": "DATA-5", "summary": "Design the vendor feed", "status": "To Do", "mine": True},
         {"key": "DATA-6", "summary": "Design done", "status": "Done", "mine": True},
@@ -989,7 +969,7 @@ def test_friday_drafts_guesses_decisions_and_gaps(mod, world, monkeypatch, capsy
     outside = (mail / "outside-projects_2026-09-11_draft.md").read_text()
     gaps = (mail / "architect-gaps_2026-09-11_draft.md").read_text()
     assert outside.startswith("- Outside projects\n") and "storage access" in outside.lower()
-    assert "- Replies I owe\n" in gaps and " - Ana: send the grant list, since 2026-09-08." in gaps
+    assert "Replies I owe" not in gaps
     assert "- Architecture phases with no activity in the last 4 weeks\n" in gaps
     assert "DATA-5 Design the vendor feed - To Do." in gaps and "DATA-6" not in gaps and "DATA-7" not in gaps
     with open(mail / "friday_2026-09-11_evidence.csv") as fh:

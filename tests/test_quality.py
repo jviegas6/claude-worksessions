@@ -1,4 +1,4 @@
-"""The prompt-quality pieces: the 'does not exist' hook and claude-retro."""
+"""claude-retro: friction in the prompts."""
 
 import datetime as dt
 import io
@@ -10,51 +10,6 @@ import types
 import pytest
 
 from test_sessions import rec, write_transcript
-
-
-# --- claude-hook-notfound ---------------------------------------------------------------
-def test_hook_speaks_only_on_clear_missing_resources(hook, tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path))
-    say = lambda payload: hook.react(dict(payload, session_id=payload.get("session_id", "s1")))
-    a = say({"hook_event_name": "PostToolUseFailure", "error": "[TABLE_OR_VIEW_NOT_FOUND] `a`.`b`.`c`"})
-    assert a["hookSpecificOutput"]["hookEventName"] == "PostToolUseFailure"
-    assert "TABLE_OR_VIEW_NOT_FOUND" in a["hookSpecificOutput"]["additionalContext"]
-    assert "confirm with the user" in a["hookSpecificOutput"]["additionalContext"]
-    assert say({"tool_response": {"stdout": "Group sec_x does not exist"}})["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    for quiet in ({"tool_response": {"stdout": "ls: x: No such file or directory"}},
-                  {"tool_response": {"stdout": "HTTP 404 not found"}}, {"tool_response": "all good"}, {}):
-        assert say(quiet) is None
-    assert say({"tool_output": "ResourceNotFound"}) is not None                         # third time
-    assert say({"error": "PRINCIPAL_DOES_NOT_EXIST"}) is None                           # limit reached
-    assert say({"session_id": "other", "error": "PRINCIPAL_DOES_NOT_EXIST"}) is not None
-
-
-def test_hook_ignores_bash_stdout_content(hook, tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path))
-    say = lambda response: hook.react({"session_id": "b", "tool_name": "Bash", "tool_response": response})
-    assert say({"stdout": 'e9c03f7 a "does not exist" hook', "stderr": ""}) is None
-    assert say({"stdout": "", "stderr": "Error: Group sec_x does not exist"}) is not None
-    assert hook.react({"session_id": "b", "tool_name": "mcp__x__y", "tool_response": {"stdout": "PathNotFound"}})
-
-
-def test_hook_state_survives_odd_ids_and_bad_files(hook, tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path))
-    assert hook.state_path("../../etc/x").startswith(str(tmp_path)) and "/.." not in hook.state_path("../x")
-    open(hook.state_path("bad"), "w").write("nonsense")
-    assert hook.count_and_bump("bad") == 0 and hook.count_and_bump("bad") == 1
-    assert hook.count_and_bump(None) == 0
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path / "missing" / "dir"))
-    assert hook.count_and_bump("x") == 0                                                 # can't save: still answers
-
-
-def test_hook_main(hook, tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path))
-    out = io.StringIO()
-    assert hook.main(io.StringIO(json.dumps({"session_id": "m", "error": "SCHEMA_NOT_FOUND"})), out) == 0
-    assert json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
-    for bad in ("not json", "[1, 2]", json.dumps({"tool_response": "fine"})):
-        out = io.StringIO()
-        assert hook.main(io.StringIO(bad), out) == 0 and out.getvalue() == ""
 
 
 # --- claude-retro ------------------------------------------------------------------------
@@ -271,63 +226,3 @@ def test_load_sessions_falls_back_to_local_bin(retro, home, monkeypatch):
     isfile = os.path.isfile
     monkeypatch.setattr(os.path, "isfile", lambda p: False if p == real else isfile(p))
     assert retro.load_sessions().__spec__.loader.path == str(local / "claude-sessions")
-
-
-def test_hook_quotes_the_error_line_as_text(hook, tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.tempfile, "gettempdir", lambda: str(tmp_path))
-    ctx = lambda p, s: hook.react(dict(p, session_id=s))["hookSpecificOutput"]["additionalContext"]
-    assert "(Error: Group sec_x does not exist)" in ctx(
-        {"tool_response": {"stdout": "line one\nError: Group sec_x does not exist\nmore", "stderr": "", "interrupted": False}}, "a")
-    assert "([TABLE_OR_VIEW_NOT_FOUND] The table `a`.`b` cannot be found.)" in ctx(
-        {"error": "[TABLE_OR_VIEW_NOT_FOUND] The table `a`.`b` cannot be found."}, "b")
-    assert "(Container logs does not exist)" in ctx(
-        {"tool_response": [{"type": "text", "text": "Container logs does not exist"}, 3]}, "c")
-    assert "(SCHEMA_NOT_FOUND)" in ctx({"tool_output": "SCHEMA_NOT_FOUND"}, "d")
-
-
-# --- claude-hook-vague ------------------------------------------------------------------
-@pytest.mark.parametrize("prompt,expected", [
-    ("can you check which users or SP are now without access?", True),
-    ("validate if permissions are there", True),
-    ("create a power point presentation with those findings", True),
-    ("check sales_prod.bronze.orders for duplicates", False),          # dotted / snake_case name
-    ("fix the job in ~/Repos/x", False),                                    # path
-    ("investigate PROJ-123 please", False),                                 # ticket
-    ("check the storage account in prod", False),                           # environment
-    ("look at https://example.com/x", False),                               # URL
-    ("check `the thing`", False),                                           # quoted
-    ("yes, check it", False),                                               # a reply
-    ("/weekly-review now", False),                                          # a command
-    ("what time is it", False),                                             # no action
-    ("fix it", False),                                                      # too short to judge
-    ("check " + "word " * 45, False),                                       # long: probably specified
-    ("", False),
-    (None, False),
-])
-def test_vague_prompts(vaguehook, prompt, expected):
-    assert vaguehook.vague(prompt) is expected
-
-
-def test_vague_hook_only_on_the_first_prompts(vaguehook, tmp_path, monkeypatch):
-    monkeypatch.setattr(vaguehook.tempfile, "gettempdir", lambda: str(tmp_path))
-    ask = lambda p, s="s1": vaguehook.react({"session_id": s, "prompt": p})
-    a = ask("validate if permissions are there")
-    assert a["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
-    assert "ask one or two short questions" in a["hookSpecificOutput"]["additionalContext"]
-    assert ask("check sales_prod.bronze.orders") is None                 # 2nd prompt, but specific
-    assert ask("validate if permissions are there") is None                  # 3rd prompt: not looked at
-    assert ask("validate if permissions are there", "s2") is not None        # a new session
-    open(tmp_path / "claude-hook-vague-bad.count", "w").write("x")
-    assert ask("validate if permissions are there", "bad") is not None
-    monkeypatch.setattr(vaguehook.tempfile, "gettempdir", lambda: str(tmp_path / "missing"))
-    assert ask("validate if permissions are there", "s3") is not None       # can't save the count: still works
-
-
-def test_vague_hook_main(vaguehook, tmp_path, monkeypatch):
-    monkeypatch.setattr(vaguehook.tempfile, "gettempdir", lambda: str(tmp_path))
-    out = io.StringIO()
-    assert vaguehook.main(io.StringIO(json.dumps({"session_id": "m", "prompt": "validate if permissions are there"})), out) == 0
-    assert json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
-    for bad in ("not json", "[1]", json.dumps({"session_id": "n", "prompt": "yes"})):
-        out = io.StringIO()
-        assert vaguehook.main(io.StringIO(bad), out) == 0 and out.getvalue() == ""

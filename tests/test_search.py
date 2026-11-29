@@ -332,33 +332,44 @@ def test_ai_rank_falls_back(search, monkeypatch, capsys, behaviour):
 
 
 # ---------------------------------------------------------------- paths / resume
-def test_pick_opens_in_t3(search, monkeypatch, capsys, home):
+@pytest.mark.parametrize("app,want", [
+    ("t3", "claude-t3-sync --thread abc --fallback {}"),
+    ("paseo", "claude-paseo --resume abc --dir {}"),
+])
+def test_pick_opens_through_the_apps_resume_template(search, monkeypatch, home, app, want):
     folder = home / "sess"
     folder.mkdir()
+    monkeypatch.setitem(search.CA.CONFIG, "CWS_APP", app)
     _pick(search, monkeypatch, "1")
     calls = []
     monkeypatch.setattr(os, "execvp", lambda f, args: calls.append((f, args)))
-    search.pick_and_resume([{"doc": {"cwd": str(folder), "session_id": "abc"}}], "t3")
-    assert calls == [("claude-t3-sync", ["claude-t3-sync", "--thread", "abc", "--fallback", str(folder)])]
+    search.pick_and_resume([{"doc": {"cwd": str(folder), "session_id": "abc"}}])
+    assert calls == [("/bin/sh", ["/bin/sh", "-c", want.format(folder)])]
 
 
-@pytest.mark.parametrize("flags, config, opener", [
-    ([], None, "cli"), ([], {"CWS_OPEN": "t3"}, "t3"), ([], {"CWS_OPEN": "code"}, "cli"),
-    ([], {"CWS_OPEN_CMD": "claude-t3-sync --open {dir}"}, "t3"), ([], {"CWS_OPEN_CMD": "code {dir}"}, "cli"),
-    (["--cli"], {"CWS_OPEN": "t3"}, "cli"), (["--t3"], None, "t3")])
-def test_main_picks_where_to_open(search, corpus, monkeypatch, flags, config, opener):
+def test_pick_with_cli_ignores_the_app(search, monkeypatch, home):
+    folder = home / "sess"
+    folder.mkdir()
+    monkeypatch.setitem(search.CA.CONFIG, "CWS_APP", "t3")
+    _pick(search, monkeypatch, "1")
+    calls = []
+    monkeypatch.setattr(os, "execvp", lambda f, args: calls.append((f, args)))
+    monkeypatch.setattr(os, "chdir", lambda d: None)
+    search.pick_and_resume([{"doc": {"cwd": str(folder), "session_id": "abc"}}], "cli")
+    assert calls == [("claude", ["claude", "--resume", "abc"])]
+
+
+@pytest.mark.parametrize("flags, opener", [([], "app"), (["--cli"], "cli")])
+def test_main_picks_where_to_open(search, corpus, monkeypatch, flags, opener):
     class TTY(io.StringIO):
         def isatty(self):
             return True
     monkeypatch.setattr(sys, "stdin", TTY())
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
-    for k, v in (config or {}).items():
-        monkeypatch.setitem(search.CA.CONFIG, k, v)
     picked = []
     monkeypatch.setattr(search, "pick_and_resume", lambda results, how: picked.append(how))
     run_main(search, monkeypatch, "firewall", *flags)
     assert picked == [opener]
-
 
 
 def test_paths_and_resume_cmd(search, home):
@@ -547,4 +558,4 @@ def test_main_offers_resume_on_tty(search, corpus, monkeypatch, capsys):
     picked = []
     monkeypatch.setattr(search, "pick_and_resume", lambda results, opener: picked.append((results, opener)))
     run_main(search, monkeypatch, "firewall")
-    assert len(picked) == 1 and picked[0][0][0]["doc"]["session_id"] == "fw1" and picked[0][1] == "cli"
+    assert len(picked) == 1 and picked[0][0][0]["doc"]["session_id"] == "fw1" and picked[0][1] == "app"

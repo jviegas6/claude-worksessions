@@ -27,38 +27,13 @@ def make_session(root, day, name, task_type):
     (d / ".session.json").write_text(json.dumps({"name": name, "task_type": task_type}))
 
 
-def test_task_types_lists_used_then_unused_seeds(tmp_path):
-    for i, t in enumerate(["a", "b", "c", "d", "e", "f", "g", "h", "permissions"]):
-        make_session(tmp_path, "{:02d}".format(i + 1), "s" + str(i), t)
-    out = zsh("_cws_task_types", tmp_path).split()
-    # newest folder first, then seeds not already used; nothing dropped
-    assert out[:9] == ["permissions", "h", "g", "f", "e", "d", "c", "b", "a"]
-    assert out[9:] == ["job", "errors", "documentation", "support"]
-
-
-def test_menu_shows_every_type_past_eight(tmp_path):
-    for i, t in enumerate("abcdefgh"):
-        make_session(tmp_path, "{:02d}".format(i + 1), "s" + str(i), t)
-    # the loop claude-new prints the menu with
-    out = zsh('local -a types=("${(@f)$(_cws_task_types)}"); i=1\n'
-              'for t in $types; do printf "%d) %s\\n" $i "$t"; (( i++ )); done', tmp_path)
-    lines = out.splitlines()
-    assert len(lines) == 12
-    assert lines[-1] == "12) support"
-
-
-def test_claude_new_menu_is_not_capped():
-    src = open(os.path.join(REPO, "shell", "worksessions.zsh")).read()
-    assert "types[1,8]" not in src
-
-
 def run_new(root, args, **env):
     """claude-new with its own HOME, returning the finished process (it may fail). Nothing opens it
-    unless the test sets CWS_OPEN_CMD, and claude-area doesn't run unless it sets CWS_AFTER_NEW_CMD
+    unless the test sets CWS_OPEN_CMD, and the app isn't told about the project unless it sets CWS_PLACE_CMD
     (None removes a variable, for the defaults a config without the line gets)."""
     e = dict(os.environ, CLAUDE_WORK_ROOT=str(root), CWS_CONFIG=os.devnull, ZDOTDIR=str(root),
              HOME=str(root))
-    e.setdefault("CWS_AFTER_NEW_CMD", "")
+    e.setdefault("CWS_PLACE_CMD", "")
     for k in ("CWS_OPEN", "CWS_OPEN_CMD", "CWS_PROFILES"):
         e.pop(k, None)
     e.update(env)
@@ -166,8 +141,8 @@ def test_claude_homes_default_and_backward_compat(tmp_path):
         src = 'source "{}/shell/worksessions.zsh"\nprint -r -- "$CWS_CLAUDE_HOMES"'.format(REPO)
         return subprocess.run(["zsh", "-fc", src], env=e, capture_output=True, text=True).stdout.strip()
     assert homes() == str(tmp_path / ".claude")
-    assert homes(CWS_PROFILES="personal work") == "{0}/.claude-personal {0}/.claude-work".format(tmp_path)
-    assert homes(CWS_CLAUDE_HOMES="~/a ~/b", CWS_PROFILES="x") == "~/a ~/b"
+    assert homes(CWS_PROFILES="personal work") == str(tmp_path / ".claude")     # gone in 4.0
+    assert homes(CWS_CLAUDE_HOMES="~/a ~/b") == "~/a ~/b"
 
 
 def test_claude_new_no_longer_sets_the_config_dir(tmp_path):
@@ -191,19 +166,6 @@ def run_resume(root, args):
     return subprocess.run(["zsh", "-fc", src], env=e, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("args,expected", [
-    ("--resume abc", "unset --resume abc"),
-    ("", "unset --resume"),
-    ("-c", "unset -c"),
-    ("-- -p hello", "unset -p hello"),
-    ("-p hello", "unset -p hello"),          # -p is claude's own again (print mode)
-])
-def test_claude_resume_passes_everything_to_claude(tmp_path, args, expected):
-    r = run_resume(tmp_path, args)
-    assert r.returncode == 0, r.stderr
-    assert (tmp_path / "launched").read_text().strip() == expected
-
-
 def test_per_profile_aliases_are_gone(tmp_path):
     out = zsh("alias", tmp_path)
     assert "claude-personal=" not in out and "claude-work=" not in out
@@ -213,7 +175,7 @@ def test_install_prints_no_stray_assignments(tmp_path):
     # zsh prints `name=value` when `local` re-declares a set variable; none may leak out.
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal work"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal ~/.claude-work"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -330,26 +292,6 @@ def test_install_under_bash_says_it_needs_zsh():
     assert "install.sh needs zsh" in r.stderr
 
 
-@pytest.mark.parametrize("os_name,tool,expected", [
-    ("mac", "open", "open ."),
-    ("wsl", "explorer.exe", "explorer.exe WINPATH"),
-    ("linux", "xdg-open", "xdg-open ."),
-])
-def test_cws_open_uses_the_desktop_opener(tmp_path, os_name, tool, expected):
-    d = tmp_path / "stubs"
-    d.mkdir()
-    (d / tool).write_text('#!/bin/sh\necho "$(basename "$0") $*" >> "{}/opened"\n'.format(tmp_path))
-    (d / tool).chmod(0o755)
-    (d / "wslpath").write_text("#!/bin/sh\necho WINPATH\n")
-    (d / "wslpath").chmod(0o755)
-    env = dict(os.environ, CWS_CONFIG=os.devnull, ZDOTDIR=str(tmp_path), CWS_OS=os_name,
-               PATH=str(d) + os.pathsep + os.environ["PATH"])
-    src = 'source "{}/shell/worksessions.zsh"\n_cws_open .; sleep 0.3'.format(REPO)
-    r = subprocess.run(["zsh", "-fc", src], env=env, capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert (tmp_path / "opened").read_text().strip() == expected
-
-
 def stub_code(tmp_path, listed=""):
     """A `code` that lists `listed` as installed extensions and logs every call."""
     d = tmp_path / "code-stub"
@@ -359,19 +301,6 @@ def stub_code(tmp_path, listed=""):
                             .format(tmp_path, listed))
     (d / "code").chmod(0o755)
     return str(d) + os.pathsep + "/usr/bin:/bin"
-
-
-def test_install_plans_the_sidebar_extension(tmp_path):
-    version = open(os.path.join(REPO, "VERSION")).read().strip()
-    r = dry_install(tmp_path, "mac", path=stub_code(tmp_path))
-    assert "[dry-run] install the Work sessions sidebar " + version in r.stdout
-    r = dry_install(tmp_path, "mac", path=stub_code(tmp_path, "jviegas6.claude-worksessions@0.1.0"))
-    assert "install the Work sessions sidebar {} (have 0.1.0)".format(version) in r.stdout
-    r = dry_install(tmp_path, "mac", path=stub_code(tmp_path, "jviegas6.claude-worksessions@" + version))
-    assert "ok Work sessions sidebar " + version in r.stdout
-    assert "--install-extension" not in (tmp_path / "code.log").read_text()   # dry run
-    r = dry_install(tmp_path, "mac", path="/usr/bin:/bin")
-    assert "no 'code' command" in r.stdout
 
 
 @pytest.mark.parametrize("settings,after,message", [
@@ -410,7 +339,7 @@ def run_new_tty(root, args, typed, env=None):
     (stub / "claude").chmod(0o755)
     e = {k: v for k, v in os.environ.items() if k not in ("CWS_OPEN", "CWS_OPEN_CMD", "CWS_PROFILES")}
     e.update(CLAUDE_WORK_ROOT=str(root), CWS_CONFIG=os.devnull, ZDOTDIR=str(root), HOME=str(root),
-             CWS_AFTER_NEW_CMD="", PATH=str(stub) + os.pathsep + os.environ["PATH"], **(env or {}))
+             CWS_PLACE_CMD="", PATH=str(stub) + os.pathsep + os.environ["PATH"], **(env or {}))
     src = 'source "{}/shell/worksessions.zsh"\nclaude-new {}'.format(REPO, args)
     try:
         r = subprocess.run(["zsh", "-fc", src], env=e, stdin=slave, capture_output=True, text=True, timeout=20)
@@ -421,35 +350,29 @@ def run_new_tty(root, args, typed, env=None):
 
 
 @pytest.mark.parametrize("args,typed,audit", [
-    ("", "\n", True),          # Enter keeps it in the review
-    ("", "y\n", True),
-    ("", "n\n", False),        # asked, and left out
-    ("", "No\n", False),
-    ("-n", "", False),         # -n: not asked
-    ("-a", "", True),          # -a: not asked
+    ("", "\n", True),          # Enter at the ticket prompt: Other, and it counts
+    ("-n", "\n", False),       # -n: left out
+    ("-a", "\n", True),        # -a: the default, accepted
+    ("-n -t Other", "", False),  # a ticket given: nothing is asked
 ])
-def test_claude_new_asks_about_the_review(tmp_path, args, typed, audit):
+def test_claude_new_asks_only_for_the_ticket(tmp_path, args, typed, audit):
     (tmp_path / ".claude-personal").mkdir()
-    r = run_new_tty(tmp_path, args + " -t Other -T tooling demo", typed)
+    r = run_new_tty(tmp_path, args + " demo", typed)
     assert r.returncode == 0, r.stderr
     meta = json.loads(next(tmp_path.glob("[0-9]*/*/*/*/.session.json")).read_text())
     assert meta["audit"] is audit and meta["goal"] == "demo" and meta["done_when"] == ""
+    assert meta["ticket"] == "Other" and meta["task_type"] == ""
     assert ("(no-audit)" in r.stdout) is (not audit)
+    assert "Task type" not in r.stdout and "Count it" not in r.stdout and "Goal —" not in r.stdout
 
 
-def test_claude_new_asks_for_goal_and_done_when_only_when_configured(tmp_path):
+def test_claude_new_takes_a_typed_ticket(tmp_path):
     (tmp_path / ".claude-personal").mkdir()
-    r = run_new_tty(tmp_path, "-a -t Other -T tooling demo", "list the sources\na table of them\n", env={"CWS_ASK_GOAL": "1"})
+    r = run_new_tty(tmp_path, "demo", "proj-7\n")
     assert r.returncode == 0, r.stderr
-    meta = json.loads(next(tmp_path.glob("[0-9]*/*/*/*/.session.json")).read_text())
-    assert (meta["goal"], meta["done_when"]) == ("list the sources", "a table of them")
-    # default: not asked, the name is the goal (the typed lines are never read)
-    r = run_new_tty(tmp_path, "-a -t Other -T tooling other", "would be the goal\n")
-    assert r.returncode == 0, r.stderr
-    metas = sorted(tmp_path.glob("[0-9]*/*/*/*/.session.json"))
-    d = json.loads(metas[-1].read_text())
-    assert (d["goal"], d["done_when"]) == ("other", "")
-    assert "Goal —" not in r.stdout
+    assert json.loads(next(tmp_path.glob("[0-9]*/*/*/*/.session.json")).read_text())["ticket"] == "PROJ-7"
+    r = run_new_tty(tmp_path, "--new other", "not a ticket\n")
+    assert r.returncode == 1 and "is not a ticket" in r.stderr
 
 
 def test_claude_new_without_a_terminal_counts_the_session(tmp_path):
@@ -505,7 +428,7 @@ def test_install_keeps_transcripts(tmp_path, settings, expected):
 def test_install_writes_retention_keeping_other_settings(tmp_path):
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal"\nCWS_INSTALL_YAZI="0"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -544,10 +467,13 @@ exit 0
     return str(bindir)
 
 
+GONE = ("claude-plan", "claude-vscode", "claude-delete", "claude-hook-notfound", "claude-hook-vague", "claude-guard")
+
+
 def test_install_removes_the_old_hooks_and_installs_no_plugin(tmp_path):
     conf = tmp_path / "ws" / "_config" / "config.env"
     conf.parent.mkdir(parents=True)
-    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_PROFILES="personal work"\nCWS_INSTALL_YAZI="0"\n'.format(tmp_path))
+    conf.write_text('CWS_WORK_ROOT="{}/ws"\nCWS_CLAUDE_HOMES="~/.claude-personal ~/.claude-work"\n'.format(tmp_path))
     link = tmp_path / ".config" / "claude-worksessions" / "config.env"
     link.parent.mkdir(parents=True)
     link.symlink_to(conf)
@@ -565,9 +491,9 @@ def test_install_removes_the_old_hooks_and_installs_no_plugin(tmp_path):
     own = tmp_path / ".claude-personal" / "skills" / "weekly-review"
     own.mkdir(parents=True)
     (own / "SKILL.md").write_text("mine")
-    # claude-plan and claude-vscode links into the checkout, from before 3.0.0 / 3.1.0, are dropped
+    # links to removed commands (claude-plan 3.0.0, claude-vscode 3.1.0, the hooks and guard 3.2.0) are dropped
     os.makedirs(bin_)
-    for b in ("claude-plan", "claude-vscode"):
+    for b in GONE:
         os.symlink(os.path.join(REPO, "bin", b), os.path.join(bin_, b))
     log = tmp_path / "claude.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith("CWS_")}
@@ -575,7 +501,7 @@ def test_install_removes_the_old_hooks_and_installs_no_plugin(tmp_path):
     run = lambda *a: subprocess.run(["zsh", os.path.join(REPO, a[0]), *a[1:]], env=env, capture_output=True,
                                     text=True, stdin=subprocess.DEVNULL)
     r = run("install.sh", "--dry-run", "--yes", "--no-bootstrap")
-    assert "personal: [dry-run] removed the prompt-quality hooks from settings.json (CWS_HOOKS is off)" in r.stdout
+    assert "personal: [dry-run] removed the claude-hook-* and claude-guard hooks from settings.json (gone in 3.2)" in r.stdout
     assert json.loads((tmp_path / ".claude-personal" / "settings.json").read_text()) == old   # dry run: unchanged
     env["PATH"] = _fake_claude(tmp_path, log) + ":/usr/bin:/bin"
     r = run("install.sh", "--yes", "--no-bootstrap")
@@ -589,45 +515,30 @@ def test_install_removes_the_old_hooks_and_installs_no_plugin(tmp_path):
     assert s["cleanupPeriodDays"] == 3650
     assert "hooks" not in json.loads((tmp_path / ".claude-work" / "settings.json").read_text())
     assert (own / "SKILL.md").read_text() == "mine" and not list(own.parent.glob("*.bak-*"))
-    for b in ("claude-plan", "claude-vscode"):
+    for b in GONE:
         assert not os.path.lexists(os.path.join(bin_, b))
         assert "removed {}/{} (no longer part of claude-worksessions)".format(bin_, b) in r.stdout
     # no profile set-up any more: nothing linked between the config dirs, no ~/.claude link
     assert not os.path.islink(tmp_path / ".claude-work" / "projects")
     assert not os.path.lexists(tmp_path / ".claude")
-    assert (tmp_path / "ws" / "_config" / "guard-rules.md").read_text().startswith("<!-- claude-guard")
-    hook = str(tmp_path / ".local" / "bin" / "claude-hook-notfound")
-    assert os.path.islink(hook) and os.path.islink(tmp_path / ".local" / "bin" / "claude-retro")
-    # CWS_HOOKS=1: the six entries are written, kept up to date, and never doubled
-    conf.write_text(conf.read_text() + 'CWS_HOOKS="1"\n')
-    r = run("install.sh", "--yes", "--no-bootstrap")
-    assert "personal: added the prompt-quality hooks" in r.stdout, r.stdout + r.stderr
-    s = json.loads((tmp_path / ".claude-work" / "settings.json").read_text())
-    vague, guard = bin_ + "/claude-hook-vague", bin_ + "/claude-guard"
-    assert s["hooks"]["UserPromptSubmit"] == [{"hooks": [{"type": "command", "command": vague, "timeout": 10}]},
-                                              {"hooks": [{"type": "command", "command": guard + " prompt", "timeout": 30}]}]
-    assert s["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": guard + " stop", "timeout": 20}]}]
-    assert [h["command"] for g in s["hooks"]["PostToolUse"] for h in g["hooks"]] == [bin_ + "/claude-hook-notfound"]
-    r = run("install.sh", "--yes", "--no-bootstrap")
-    assert "personal: prompt-quality hooks in place" in r.stdout
-    assert json.loads((tmp_path / ".claude-personal" / "settings.json").read_text())["hooks"]["PostToolUse"][0]["hooks"] == [mine]
-    # uninstall: hooks out, and a plugin left by 2.35-2.38 is removed with its marketplace
+    assert not (tmp_path / "ws" / "_config" / "guard-rules.md").exists()
+    assert os.path.islink(tmp_path / ".local" / "bin" / "claude-retro")
+    # uninstall: a plugin left by 2.35-2.38 is removed with its marketplace
     r = run("uninstall.sh")
-    assert "removed the prompt-quality hooks from" in r.stdout
     assert "hooks" not in json.loads((tmp_path / ".claude-work" / "settings.json").read_text())
     assert "uninstalled the worksessions plugin from " + str(tmp_path / ".claude-personal") in r.stdout
     assert "removed the claude-worksessions marketplace from " + str(tmp_path / ".claude-work") in r.stdout
-    assert not os.path.lexists(hook)
+    assert not os.path.lexists(tmp_path / ".local" / "bin" / "claude-retro")
 
 
 def test_install_warns_on_a_broken_settings_file_for_the_hook(tmp_path):
     (tmp_path / ".claude-personal").mkdir()
     (tmp_path / ".claude-personal" / "settings.json").write_text("{broken")
     r = dry_install(tmp_path, "mac")
-    assert "remove them yourself (CWS_HOOKS is off)" in r.stderr
+    assert "remove them yourself (gone in 3.2)" in r.stderr
 
 
-# --- goal / done_when and claude-goal -----------------------------------------------------
+# --- goal / done_when -----------------------------------------------------------------
 def test_claude_new_records_goal_and_done_when(tmp_path):
     (tmp_path / ".claude-personal").mkdir()
     stub = tmp_path / "bin"
@@ -663,79 +574,7 @@ def test_path_declares_scope(tmp_path):
     assert d["paths"] == [str(tmp_path / "repo one"), str(tmp_path / "docs")]
     r = run_new(tmp_path, "-t Other -T tooling --path /no/such/dir x", PATH=path)
     assert r.returncode == 1 and "--path needs an existing folder" in r.stderr
-    # claude-goal adds paths without re-anchoring, and shows them
-    goal = lambda args: zsh('cd "{}" && claude-goal {}'.format(meta.parent, args), tmp_path)
-    (tmp_path / "more").mkdir()
-    assert goal("--path '{}' --path '{}'".format(tmp_path / "more", tmp_path / "docs")).startswith("paths: ")
-    d = json.loads(meta.read_text())
-    assert d["paths"][-1] == str(tmp_path / "more") and len(d["paths"]) == 3 and "goal_history" not in d
-    assert "paths: " in goal("")
-    out = goal("'new goal' --path '{}'".format(tmp_path / "more"))
-    assert "goal: demo -> new goal" in out
-    with pytest.raises(subprocess.CalledProcessError) as e:
-        goal("--path /no/such/dir")
-    assert "--path needs an existing folder" in e.value.stderr
 
-
-def test_claude_goal_shows_and_reanchors(tmp_path):
-    d = tmp_path / "2026" / "09" / "26" / "10-00-00_x"
-    (d / "sub").mkdir(parents=True)
-    (d / ".session.json").write_text(json.dumps({"name": "x", "goal": "fix the filter"}))
-    (d / ".scope.json").write_text(json.dumps({"sessions": {"s1": {"literal": "L", "targets": ["t"], "prompt_no": 4,
-                                                                 "extensions": 2, "recent": ["p"],
-                                                                 "last_answer": "A"}}}))
-    goal = lambda args, cwd=d: zsh('cd "{}" && claude-goal {}'.format(cwd, args), tmp_path)
-    assert goal("") == "goal: fix the filter\ndone when: (not stated)\n"
-    out = goal("survey the access methods --done 'a comparison table'", d / "sub")
-    assert out == "goal: fix the filter -> survey the access methods\ndone when: a comparison table\n"
-    meta = json.loads((d / ".session.json").read_text())
-    assert meta["goal"] == "survey the access methods" and meta["goal_history"][0]["goal"] == "fix the filter"
-    assert json.loads((d / ".scope.json").read_text())["sessions"]["s1"] == {"prompt_no": 4, "last_answer": "A"}
-    rec = json.loads((d / ".quality.jsonl").read_text())
-    assert rec["event"] == "goal" and rec["previous"] == "fix the filter" and rec["initiated_by"] == "user"
-    assert goal("--done ''").endswith("done when: (not stated)\n")
-    assert json.loads((d / ".session.json").read_text())["goal"] == "survey the access methods"
-    with pytest.raises(subprocess.CalledProcessError) as e:
-        zsh('cd "{}" && claude-goal x'.format(tmp_path), tmp_path)
-    assert "no .session.json here" in e.value.stderr
-
-
-def test_claude_wait_shows_sets_flips_and_clears(tmp_path):
-    d = tmp_path / "2026" / "10" / "12" / "10-00-00_x"
-    (d / "sub").mkdir(parents=True)
-    (d / ".session.json").write_text(json.dumps({"name": "x"}))
-    wait = lambda args, cwd=d: zsh('cd "{}" && claude-wait {}'.format(cwd, args), tmp_path)
-    assert wait("") == "waiting: nobody\n"
-    out = wait("them Ana 'confirm the new IP' --where teams --link https://t/1 --since 2026-10-12T08:00:00Z", d / "sub")
-    assert out == "waiting: nobody -> waiting on them: Ana -- confirm the new IP (teams) since 2026-10-12\n"
-    meta = json.loads((d / ".session.json").read_text())
-    assert meta["waiting"] == {"on": "other", "who": "Ana", "what": "confirm the new IP",
-                               "since": "2026-10-12T08:00:00Z", "where": "teams", "link": "https://t/1"}
-    # the reply came: flip to me, keeping who, where and link; the old flag goes to the history
-    out = wait("me")
-    assert out.startswith("waiting on them: Ana -- confirm the new IP (teams) since 2026-10-12 -> waiting on me: Ana -- confirm the new IP (teams) since ")
-    meta = json.loads((d / ".session.json").read_text())
-    assert meta["waiting"]["on"] == "me" and meta["waiting"]["link"] == "https://t/1"
-    assert meta["waiting_history"][0]["on"] == "other" and meta["waiting_history"][0]["until"]
-    assert wait("none --note 'IP confirmed and added to the allow-list.'").endswith("-> waiting: nobody\n")
-    assert "waiting" not in json.loads((d / ".session.json").read_text())
-    # every change went to thread.md, with the note under its heading; the show says how many
-    t = (d / "thread.md").read_text()
-    assert t.startswith("# x\n\nWho said what, in order.")
-    heads = [ln for ln in t.splitlines() if ln.startswith("## ")]
-    assert [h.split(" · ", 1)[1] for h in heads] == ["waiting on them: Ana -- confirm the new IP (teams)",
-                                       "waiting on me: Ana -- confirm the new IP (teams)", "settled"]
-    assert t.endswith("· settled\n\nIP confirmed and added to the allow-list.\n\n")
-    assert wait("") == "waiting: nobody\nthread.md: 3 entries\n"
-    out = wait("them Ana --note 'Asked again.'")
-    assert (d / "thread.md").read_text().count("Asked again.") == 1
-    assert wait("--help").startswith("claude-wait [me|them|none]")
-    with pytest.raises(subprocess.CalledProcessError) as e:
-        wait("sideways")
-    assert "must be me, them or none" in e.value.stderr
-    with pytest.raises(subprocess.CalledProcessError) as e:
-        zsh('cd "{}" && claude-wait me'.format(tmp_path), tmp_path)
-    assert "no .session.json here" in e.value.stderr
 
 
 def test_claude_new_offers_to_continue_in_a_recent_folder_on_the_ticket(tmp_path):
@@ -790,13 +629,13 @@ def test_recent_folder_age_counts_calendar_days(tmp_path):
 
 
 def area_stubs(tmp_path):
-    """claude-area and claude-t3-sync stubs that log, in order, to calls.log: the name, then each
+    """claude-project, claude-t3-sync and claude-paseo stubs that log, in order, to calls.log: the name, then each
     argument in brackets, so one word holding a space ("[--type data]") shows apart from two."""
     (tmp_path / ".claude-personal").mkdir()
     stub = tmp_path / "bin"
     stub.mkdir()
     log = tmp_path / "calls.log"
-    for name in ("claude-area", "claude-t3-sync"):
+    for name in ("claude-project", "claude-t3-sync", "claude-paseo"):
         p = stub / name
         p.write_text('#!/bin/sh\n{{ printf %s "{}"; for a in "$@"; do printf " [%s]" "$a"; done; echo; }} >> "{}"\n'
                      .format(name, log))
@@ -804,78 +643,45 @@ def area_stubs(tmp_path):
     return "{}:{}".format(stub, os.environ["PATH"]), log
 
 
-def test_claude_new_picks_the_area_before_t3_sees_the_folder(tmp_path):
-    # a config from before 3.1: no CWS_AFTER_NEW_CMD line, so claude-area runs when installed
+def test_claude_new_picks_the_project_before_the_app_opens_it(tmp_path):
     path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -g goal "x"', PATH=path, CWS_OPEN="t3",
-                CWS_AFTER_NEW_CMD=None)
+    r = run_new(tmp_path, '-n --new -t Other -g goal "x"', PATH=path, CWS_OPEN="t3")
     assert r.returncode == 0, r.stderr
     lines = log.read_text().splitlines()
-    assert lines[0].startswith("claude-area [--dir] ") and lines[0].endswith(" [--pick] [] [--type] []")
+    assert lines[0].startswith("claude-project [pick] [--dir] ") and "--project" not in lines[0]
     assert lines[1].startswith("claude-t3-sync [--open] ")
 
 
-def test_claude_new_project_and_type_flags_pass_through(tmp_path):
+def test_claude_new_project_flag_passes_through(tmp_path):
     path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -g goal -A contact360 -F data "x"', PATH=path,
-                CWS_OPEN="t3", CWS_AFTER_NEW_CMD=None)
+    r = run_new(tmp_path, '-n --new -t Other -A contact360 "x"', PATH=path, CWS_APP="paseo")
     assert r.returncode == 0, r.stderr
-    assert log.read_text().splitlines()[0].endswith(" [--pick] [contact360] [--type] [data]")
+    lines = log.read_text().splitlines()
+    assert lines[0].endswith(" [--project] [contact360]") and lines[1].startswith("claude-paseo [--open] ")
 
 
-def test_after_new_cmd_is_filled_in_with_separate_arguments(tmp_path):
+def test_claude_new_type_flag_passes_through(tmp_path):
     path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling -A "big project" -F data "x y"', PATH=path,
-                CWS_AFTER_NEW_CMD="claude-area {project} --type {type} --title {title}")
+    r = run_new(tmp_path, '-n --new -t Other -A "Ad hoc" -F data "x"', PATH=path, CWS_APP="paseo")
     assert r.returncode == 0, r.stderr
-    assert log.read_text().splitlines() == ["claude-area [big project] [--type] [data] [--title] [x y]"]
+    assert log.read_text().splitlines()[0].endswith(" [--project] [Ad hoc] [--type] [data]")
 
 
-def test_empty_after_new_cmd_runs_nothing(tmp_path):
-    path, log = area_stubs(tmp_path)
-    r = run_new(tmp_path, '-n --new -t Other -T tooling "x"', PATH=path, CWS_AFTER_NEW_CMD="", CWS_OPEN="t3")
+def test_the_project_reaches_the_open_cmd(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "claude-project").write_text(
+        '#!/usr/bin/python3\nimport json, sys\np = sys.argv[3] + "/.session.json"\n'
+        'm = json.load(open(p)); m["project"] = "contact360"; json.dump(m, open(p, "w"))\n')
+    (stub / "claude-project").chmod(0o755)
+    r = run_new(tmp_path, '-n --new -t Other "x"', PATH="{}:{}".format(stub, os.environ["PATH"]),
+                CWS_OPEN_CMD="echo OPEN {project}")
     assert r.returncode == 0, r.stderr
-    assert [ln.split()[0] for ln in log.read_text().splitlines()] == ["claude-t3-sync"]
+    assert r.stdout.splitlines()[-1] == "OPEN contact360"
 
 
-def test_a_failing_after_new_cmd_doesnt_stop_the_open(tmp_path):
-    r = run_new(tmp_path, '-n --new -t Other -T tooling "x"', CWS_AFTER_NEW_CMD="false",
-                CWS_OPEN_CMD="echo OPENED")
+def test_no_claude_project_means_no_project(tmp_path):
+    r = run_new(tmp_path, '-n --new -t Other "x"', CWS_OPEN_CMD="echo OPEN [{project}]",
+                PATH="/usr/bin:/bin")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines()[-1] == "OPENED"
-
-
-def type_session(root):
-    d = root / "2026" / "11" / "07" / "13-39-18_pilot"
-    d.mkdir(parents=True)
-    (d / ".session.json").write_text(json.dumps({"name": "pilot", "task_type": "permissions"}))
-    return d
-
-
-def run_type(root, d, value, request_types="data networking access"):
-    env = dict(os.environ, CLAUDE_WORK_ROOT=str(root), CWS_TASK_TYPES="permissions, support",
-               CWS_TYPES=request_types, CWS_CONFIG=os.devnull, ZDOTDIR=str(root))
-    src = 'source "{}/shell/worksessions.zsh"\ncd "{}"\nclaude-type --folder "{}"'.format(REPO, d, value)
-    return subprocess.run(["zsh", "-fc", src], env=env, capture_output=True, text=True)
-
-
-def test_claude_type_points_a_request_type_to_claude_area(tmp_path):
-    d = type_session(tmp_path)
-    r = run_type(tmp_path, d, "networking")
-    assert r.returncode == 1
-    assert "not a task type" in r.stderr and "claude-area --type networking" in r.stderr
-    assert json.loads((d / ".session.json").read_text())["task_type"] == "permissions"
-
-
-def test_claude_type_rejects_an_unknown_type(tmp_path):
-    d = type_session(tmp_path)
-    r = run_type(tmp_path, d, "banana")
-    assert r.returncode == 1 and "claude-area" not in r.stderr
-
-
-@pytest.mark.parametrize("value", ["support", "Support", "permissions"])
-def test_claude_type_accepts_seeded_and_used_types(tmp_path, value):
-    d = type_session(tmp_path)
-    r = run_type(tmp_path, d, value)
-    assert r.returncode == 0, r.stderr
-    assert json.loads((d / ".session.json").read_text())["task_type"] == value
+    assert r.stdout.splitlines()[-1] == "OPEN []"

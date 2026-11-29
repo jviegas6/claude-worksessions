@@ -5,7 +5,7 @@
   claude-md-email FILE.md --open      open it as a web page instead
   claude-md-email FILE.md --html OUT  write the HTML to OUT ('-' for stdout)
 
-pandoc renders it and yazi/md-email.css styles it: black on white, Calibri, bordered
+pandoc renders it and templates/md-email.css styles it: black on white, Calibri, bordered
 tables, whatever the editor's theme. The styles are written onto each element, because
 Outlook drops a <style> block on paste. The clipboard gets the HTML and, for plain-text
 fields, the Markdown itself.
@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-CSS = os.path.join(HERE, "..", "yazi", "md-email.css")
+CSS = os.path.join(HERE, "..", "templates", "md-email.css")
 # The page layout of the stylesheet's body rule has no place in a pasted fragment
 FRAGMENT_DROP = {"margin", "max-width"}
 

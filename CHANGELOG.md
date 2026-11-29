@@ -1,5 +1,67 @@
 # Changelog
 
+## [4.0.0] — 2026-11-28
+
+**Upgrading needs action**: run `claude-project init` and `claude-type init` (they show a first
+project list from your `CWS_PROJECTS` and a first type list from your `CWS_TYPES`), then each
+with `--apply`; replace `CWS_PROFILES`
+with `CWS_CLAUDE_HOMES`; drop `CWS_AFTER_NEW_CMD`. `CWS_OPEN="t3"` keeps working as `CWS_APP="t3"`.
+
+- **A project and a type per request, from two lists you control.** T3 shows a request under
+  the heading `project/type` (`contact360/data`, `ad-hoc/access`). `claude-project` and
+  `claude-type` keep the lists in `_config/projects.json` and are the only things that write it.
+  `add` checks every new title: 3–40 characters, letters/digits/spaces/`& - /`, not a near-copy
+  of an existing one (case, plurals, "ad hoc" spellings, close spellings), and at most
+  `CWS_PROJECTS_MAX` (20) active projects or `CWS_TYPES_MAX` (12) active types. Also `rename`,
+  `retire`, `merge` (the old slug becomes an alias), `init` (a first list from `CWS_PROJECTS`,
+  plus `Ad hoc`, or from `CWS_TYPES`), `set`, `backfill` and `undo`; a name can be a slug, a
+  title or an alias, in any case. `claude-new` picks both from the ticket's last ones or one
+  model call over the active lists, and never makes one up: nothing fits means the fallback
+  (`Ad hoc`; the last type, as before). `-A` and `-F` give them. Requests from before keep their
+  values (`project`, and the type in `front`), and `ad-hoc/<type>` headings keep their git data.
+  The `[type]` thread-title prefix is gone. A project's optional `section` decides its part of
+  the weekly report; the detail and activity CSVs gain a `project` column.
+- **No app in the core.** `CWS_APP` (`t3`, `paseo`) presets three templates: `CWS_OPEN_CMD`
+  (open a new request), `CWS_PLACE_CMD` (put it under its project's heading) and
+  `CWS_RESUME_CMD` (open a past session from `claude-search`). `CWS_AFTER_NEW_CMD` and
+  `claude-search --t3` are gone; `--cli` resumes in the terminal. `claude-area` is the T3 adapter
+  only: one heading per project and type. The app's rules for
+  Claude (T3's thread states, Paseo's workspaces) come from `config/apps/<app>.md` or
+  `_config/app.md` into `CLAUDE.md`.
+- **Paseo adapter, `claude-paseo`.** A project is a Paseo project (an empty anchor folder per
+  project), a request folder its workspace, a session an agent: `--open` makes them once and
+  starts the agent (`CWS_PASEO_PROVIDER`, default claude), `--resume` imports a past session.
+  Paseo's CLI can't move a workspace, so `--place` says so instead.
+- **Any model.** Every model call (project pick, `claude-search --ai`, `claude-retro`) runs
+  `CWS_LLM_CMD`, prompt on stdin, answer on stdout; unset, it is `claude -p`.
+- **One Claude config dir by default.** `CWS_PROFILES` is gone; `CWS_CLAUDE_HOMES` (default
+  `~/.claude`) lists where transcripts are read.
+
+- **Removed what wasn't used.** Gone: `claude-delete`, `claude-guard` and the two prompt-quality
+  hooks (`claude-hook-vague`, `claude-hook-notfound`), the task-type `claude-type` (the name now
+  belongs to the type list), `claude-goal`,
+  `claude-wait`, `claude-resume`, `ws`, `y`, the VS Code sidebar and the yazi extras. Use over the
+  60 days before 2026-11-27 decided it: these had no or almost no calls outside the repo itself,
+  and the guard and hooks were switched off. `install.sh` takes out their links and any hooks an
+  older release wrote into a Claude config dir's `settings.json`; what an older release put in
+  VS Code or `~/.config/yazi` is left in place.
+- **`claude-new` asks only for the ticket**, and Enter means none (`Other`). No task type, goal
+  or "count it in the review?" question: `-T`, `-g`, `--done` and `-n` still set them.
+- **No `waiting` or `thread.md`.** `claude-audit` no longer reads `claude-wait` flags or
+  `thread.md` notes for the weekly report (the `last_note` column and the Friday "Replies I owe"
+  section are gone), and `claude-t3-sync` no longer keeps an idle project because of an old flag.
+- **`claude-sessions` is a plain list again** (and the library `claude-retro` reads): no written
+  files, folder listing, sizes or deletability in `--json`.
+- `claude-md-email`'s stylesheet moved to `templates/md-email.css`.
+
+## [3.1.2] — 2026-11-17
+
+- **A new request starts working instead of waiting.** The opening prompt `claude-t3-sync`
+  gives a request's thread no longer ends "then wait for my instructions": when the goal is
+  clear enough to act on, Claude states it in one line and starts; otherwise it says what is
+  unclear and waits. The `CLAUDE.md` template suggests a spin-off in a `Next, if you want:`
+  line instead of offering it as a question.
+
 ## [3.1.1] — 2026-11-12
 
 - **`claude-new` opens a request in T3 again.** `claude-t3-sync --open` started the request's

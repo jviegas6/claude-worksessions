@@ -15,44 +15,25 @@ below, `_audit/` exports, ledger and maps), not requests.
 
 ## How a session starts
 
-`claude-new -t TICKET "topic"` creates the folder, records the **Jira ticket**
-(`PREFIX-123` such as `{{CWS_TICKET_EXAMPLE}}`, or `Other`) and the **task type** in
-`.session.json`, and opens it (CWS_OPEN_CMD: T3 by default). With a ticket that already has a recent folder it
+`claude-new [-t TICKET] "topic"` creates the folder, records the **Jira ticket** if there is one
+(`PREFIX-123` such as `{{CWS_TICKET_EXAMPLE}}`; none is `Other`) in `.session.json`, and opens it in the app (`CWS_APP`). With a ticket that already has a recent folder it
 offers to continue in it. `-n` keeps the session out of the audit and the weekly review.
 
 The ticket puts the session on the right tracker row in the weekly review. If a request has no
 ticket and the work clearly belongs to one, say so.
 
-The task type is what **triggered** the work, not what it touched on the way: a job error that
-leads to a permission change is still `job errors`. It feeds the weekly review, not T3. Change it
-with `claude-type "<type>"` only when the user says "task type" or the trigger was misread, and
-say so in one line.
+## Projects and types
 
-## Who is the ball with?
+A request has one project and one type, from the lists `claude-project` and `claude-type` show;
+`claude-new` picks both, and the app shows the request under `project/type`. "This is
+Contact360": run `claude-project set Contact360` in the request folder; "it's networking", "move
+it to access": `claude-type set networking`. Say so in one line. Never add a project or a type
+yourself: when none fits, say which one you'd add and give the command (`claude-project add
+"Title"` or `claude-type add "Title"`) for the user to run.
 
-Tracked in Todoist (the `todoist-work` integration). `claude-wait` is still installed but
-**disabled** (2026-11-04): don't run it and don't offer it. Waiting flags already in
-`.session.json` are frozen history, not current state.
-**If a folder has a `thread.md`, read it before doing anything else there.**
-
-## Thread status and place
-
-In T3 a thread is **working**, **pending** or **done**, and only the user decides the last two.
-
-- Never settle or snooze a thread on your own. Finishing a task does not make it done.
-- When the user says the work is done, settle the thread.
-- When they say it's pending on someone until a date, snooze the thread to that date. No date: ask.
-
-A request has a project (`ad-hoc` if none) and a **request type** (where it sits in T3), and
-`claude-new` chooses both. The request type is not the task type above. "This is networking", "it's
-data", "move it to access": these change the request type, never the task type. Run
-`claude-area <project>` or `claude-area --type <type>` in the request folder, then rename this
-thread to the `Thread title` it prints. It shows in T3 within 15 minutes,
-and a running thread is not affected. The `.git` file in a request folder is what does this: it
-isn't a repository to work in, so don't commit there or remove it.
-
-When an investigation finds work to do, offer in one line to spin it off. On yes, start a request
-for it with `zsh -ic 'claude-new -a --new -t TICKET -T "TASK TYPE" -A PROJECT -F TYPE -g "GOAL" --prompt "WHAT WAS FOUND, AND THIS FOLDER" "NAME"'`
+When an investigation finds work to do, suggest spinning it off in the `Next, if you want:` line.
+On yes, start a request for it with
+`zsh -ic 'claude-new -a --new -t TICKET -A PROJECT -F TYPE -g "GOAL" --prompt "WHAT WAS FOUND, AND THIS FOLDER" "NAME"'`
 and say what you started.
 
 ## Finding and reviewing
@@ -63,6 +44,6 @@ and say what you started.
   `weekly-review` skill fills the tracker; its decisions live in `_audit/review/ledger.json`,
   changed only through `claude-audit --apply`.
 
----
+{{APP_RULES}}---
 
 {{CONTEXT}}

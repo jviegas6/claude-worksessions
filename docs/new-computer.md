@@ -20,7 +20,7 @@ What lives where decides what you need to carry:
    `git` first (see the README).
 2. Copy the history from the old machine:
    ```sh
-   rsync -a old-mac:~/.claude-personal/projects/ ~/.claude-personal/projects/
+   rsync -a old-mac:~/.claude/projects/ ~/.claude/projects/
    ```
    (`history.jsonl` and `file-history/` too, if you want prompt history and undo data.)
 3. Clone and install, pointing at the synced config:

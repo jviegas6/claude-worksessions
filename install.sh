@@ -236,16 +236,12 @@ configure_basics() {
   print -r -- "  Claude keeps each login's sessions in a config dir (~/.claude, or one per login an app"
   print -r -- "  such as T3 runs). claude-audit and claude-search read the transcripts of all of them."
   read "ans?  Claude config dirs, space-separated [$homes]: "; homes="${ans:-$homes}"
-  local yazi="${CWS_INSTALL_YAZI:-1}"
-  read "ans?  Install the yazi/glow/pandoc Markdown extras? [Y/n]: "
-  [[ "${${ans:-y}:l}" == y* ]] && yazi=1 || yazi=0
   cws_set CWS_ORG "$org" "$file"
   cws_set CWS_USER_ROLE "$role" "$file"
   cws_set CWS_TIMEZONE "$tz" "$file"
   cws_set CWS_TIMEZONE_WINDOWS "$wtz" "$file"
   cws_set CWS_TICKET_EXAMPLE "$ticket" "$file"
   cws_set CWS_JIRA_CLOUD_ID "$jira" "$file"
-  cws_set CWS_INSTALL_YAZI "$yazi" "$file"
   cws_set CWS_CLAUDE_HOMES "${homes//$HOME/\$HOME}" "$file"
 }
 
@@ -314,9 +310,9 @@ fi
 export CWS_CONFIG="$CONFIG"
 source "$REPO/shell/worksessions.zsh" || { print -u2 "install.sh: could not load $REPO/shell/worksessions.zsh"; exit 1; }
 unalias -m 'claude-*' 2>/dev/null || true
-# The Claude config dirs (worksessions.zsh resolved CWS_CLAUDE_HOMES, or the older CWS_PROFILES)
+# The Claude config dirs (worksessions.zsh resolved CWS_CLAUDE_HOMES)
 typeset -a HOMES=("${(@)${=CWS_CLAUDE_HOMES}/#\~/$HOME}")
-: ${CWS_ORG:=} ${CWS_USER_ROLE:=} ${CWS_TIMEZONE:=UTC} ${CWS_TIMEZONE_WINDOWS:=UTC} ${CWS_JIRA_CLOUD_ID:=} ${CWS_INSTALL_YAZI:=1} ${CWS_HOOKS:=0}
+: ${CWS_ORG:=} ${CWS_USER_ROLE:=} ${CWS_TIMEZONE:=UTC} ${CWS_TIMEZONE_WINDOWS:=UTC} ${CWS_JIRA_CLOUD_ID:=}
 export HOME CWS_WORK_ROOT="$CLAUDE_WORK_ROOT" CWS_ORG CWS_USER_ROLE CWS_TIMEZONE CWS_TIMEZONE_WINDOWS \
        CWS_TICKET_EXAMPLE CWS_JIRA_CLOUD_ID
 say "work root  $CWS_WORK_ROOT"
@@ -336,14 +332,10 @@ have_clt()  { [[ "$OS" != mac ]] || /usr/bin/xcode-select -p >/dev/null 2>&1 }
 have_brew() { command -v brew >/dev/null 2>&1 || [[ -n "$(brew_path)" ]] }
 linux_pm()  { local pm; for pm in apt-get dnf pacman zypper; do command -v $pm >/dev/null 2>&1 && { print -r -- $pm; return; }; done }
 
-# Where to get what the package manager may not have
-typeset -A MANUAL=(
-  yazi "https://yazi-rs.github.io/docs/installation"
-  glow "https://github.com/charmbracelet/glow#installation"
-)
+typeset -A MANUAL=()
 
 # Install packages one at a time with the system package manager, so one it doesn't
-# carry (yazi, glow on apt) doesn't stop the rest. Sets `failed`.
+# carry doesn't stop the rest. Sets `failed`.
 linux_install() {
   local pm="$1" pkg name; shift
   local -a sudo=()
@@ -361,8 +353,7 @@ linux_install() {
   done
 }
 
-typeset -a want=(fzf pandoc)   # pandoc: claude-md-email (Copy for email)
-(( CWS_INSTALL_YAZI )) && want+=(yazi glow)
+typeset -a want=(pandoc)   # pandoc: claude-md-email (Copy for email)
 [[ "$OS" != mac ]] && want=(curl $want)
 typeset -a pkgs_missing=() plan=() failed=()
 local pkg
@@ -467,16 +458,22 @@ for d in "$CWS_WORK_ROOT" "$CWS_WORK_ROOT/_audit" "$CWS_WORK_ROOT/_config" "$CWS
   [[ -d "$d" ]] || { run mkdir -p "$d"; say "created $d"; }
 done
 local name
-for name in context review-rules guard-rules; do
+for name in context review-rules; do
   if [[ -f "$CWS_WORK_ROOT/_config/$name.md" ]]; then say "kept _config/$name.md"
   else run cp "$REPO/config/$name.example.md" "$CWS_WORK_ROOT/_config/$name.md"; say "created _config/$name.md — fill it in"; fi
 done
 # The standing context is inlined, not imported: an @import in a parent CLAUDE.md is
 # not expanded for sessions running in sub-folders, which is where every session runs.
-CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/CLAUDE.md"
+# The app's own rules (thread states in T3, workspaces in Paseo): _config/app.md if you wrote one,
+# else the CWS_APP preset's, else none.
+local app_rules="" app_name="${${CWS_APP:-${CWS_OPEN:-}}:l}"
+if [[ -f "$CWS_WORK_ROOT/_config/app.md" ]]; then app_rules="$(<"$CWS_WORK_ROOT/_config/app.md")"$'\n\n'
+elif [[ -n "$app_name" && -f "$REPO/config/apps/$app_name.md" ]]; then app_rules="$(<"$REPO/config/apps/$app_name.md")"$'\n\n'
+fi
+APP_RULES="$app_rules" CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/CLAUDE.md"
 
 # --- 4. Claude config dirs ----------------------------------------------------------------
-# Each dir in CWS_CLAUDE_HOMES keeps its transcripts long and has the hooks on or off as set.
+# Each dir in CWS_CLAUDE_HOMES keeps its transcripts long; hooks older releases added come out.
 # Which login a session uses is the app's business (T3, an IDE); nothing is linked or shared here.
 step "Claude config dirs"
 # Declared once: a `local` inside the loop would print its value on the second pass
@@ -525,62 +522,9 @@ PY
                 say "$p: transcripts kept $keep days (was Claude Code's default, 30)"
               fi ;;
   esac
-  # Prompt-quality hooks and claude-guard: opt-in (CWS_HOOKS="1"). On, they are written into
-  # settings.json (hooks you already have are kept); off (the default), ours are taken out.
-  if (( CWS_HOOKS )); then
-    hstate=$(BIN="$HOME/.local/bin" MODE=$(( DRY )) "$PY" - "$pdir/settings.json" <<'PY'
-import json, os, sys
-p, dry = sys.argv[1], os.environ["MODE"] == "1"
-notfound, vague = os.path.join(os.environ["BIN"], "claude-hook-notfound"), os.path.join(os.environ["BIN"], "claude-hook-vague")
-guard = os.path.join(os.environ["BIN"], "claude-guard")
-# (event, matcher, command, timeout): the guard's prompt check can wait on its judge
-WANT = [("PostToolUse", "Bash|mcp__.*", notfound, 10), ("PostToolUseFailure", "Bash|mcp__.*", notfound, 10),
-        ("UserPromptSubmit", None, vague, 10), ("UserPromptSubmit", None, guard + " prompt", 30),
-        ("PreToolUse", "Read|Glob|Grep|WebFetch|WebSearch|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
-         guard + " tool", 5),
-        ("Stop", None, guard + " stop", 20)]
-try:
-    d = json.load(open(p))
-except FileNotFoundError:
-    d = {}
-except ValueError:
-    print("unparsed"); raise SystemExit
-hooks = d.setdefault("hooks", {})
-added = []
-for event, matcher, hook, timeout in WANT:
-    groups = hooks.setdefault(event, [])
-    mine = [g for g in groups if any(h.get("command") == hook for h in g.get("hooks", []))]
-    if mine:
-        # ours already, perhaps from an older release: bring a group holding only our hook up to date
-        for g in mine:
-            if len(g.get("hooks", [])) != 1:
-                continue
-            if matcher and g.get("matcher") != matcher:
-                g["matcher"] = matcher
-                added.append(event)
-            if g["hooks"][0].get("timeout") != timeout:
-                g["hooks"][0]["timeout"] = timeout
-                added.append(event)
-        continue
-    group = {"hooks": [{"type": "command", "command": hook, "timeout": timeout}]}
-    if matcher:
-        group["matcher"] = matcher
-    groups.append(group)
-    added.append(event)
-print("added" if added else "ok")
-if added and not dry:
-    perm = os.stat(p).st_mode & 0o777 if os.path.exists(p) else 0o644
-    open(p + ".tmp", "w").write(json.dumps(d, indent=2) + "\n")
-    os.chmod(p + ".tmp", perm)
-    os.replace(p + ".tmp", p)
-PY
-  )
-    case $hstate in
-      ok)       say "$p: prompt-quality hooks in place" ;;
-      unparsed) warn "$p: $pdir/settings.json isn't valid JSON — the prompt-quality hooks weren't added" ;;
-      added)    say "$p: ${${DRY:#0}:+[dry-run] }added the prompt-quality hooks (ask first when something doesn't exist or a request is vague; claude-guard)" ;;
-    esac
-  else
+  # Releases before 3.2 could add prompt-quality hooks and claude-guard to settings.json; those
+  # commands are gone, so their hooks come out (hooks you added yourself are kept).
+  {
     hstate=$(BIN="$HOME/.local/bin" MODE=$(( DRY )) "$PY" - "$pdir/settings.json" <<'PY'
 import json, os, sys
 p, dry = sys.argv[1], os.environ["MODE"] == "1"
@@ -618,17 +562,18 @@ PY
   )
     case $hstate in
       ok)       ;;
-      unparsed) warn "$p: $pdir/settings.json isn't valid JSON — if it lists the claude-hook-* or claude-guard hooks, remove them yourself (CWS_HOOKS is off)" ;;
-      removed)  say "$p: ${${DRY:#0}:+[dry-run] }removed the prompt-quality hooks from settings.json (CWS_HOOKS is off)" ;;
+      unparsed) warn "$p: $pdir/settings.json isn't valid JSON — if it lists the claude-hook-* or claude-guard hooks, remove them yourself (gone in 3.2)" ;;
+      removed)  say "$p: ${${DRY:#0}:+[dry-run] }removed the claude-hook-* and claude-guard hooks from settings.json (gone in 3.2)" ;;
     esac
-  fi
+  }
 done
 # --- 5. commands -----------------------------------------------------------------
 step "Commands"
 local b
-for b in claude-audit claude-search claude-sessions claude-md-email claude-delete claude-hook-notfound claude-hook-vague claude-guard claude-retro claude-t3-sync claude-area; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
-# Removed commands (claude-plan in 3.0.0, claude-vscode in 3.1.0): drop a link that still points here
-for b in claude-plan claude-vscode; do
+for b in claude-audit claude-search claude-sessions claude-md-email claude-retro claude-project claude-type claude-t3-sync claude-area claude-paseo; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
+# Removed commands (claude-plan in 3.0.0, claude-vscode in 3.1.0, the rest in 3.2.0): drop a link
+# that still points here
+for b in claude-plan claude-vscode claude-delete claude-hook-notfound claude-hook-vague claude-guard; do
   if [[ -L "$HOME/.local/bin/$b" && "$(readlink "$HOME/.local/bin/$b")" == "$REPO/bin/$b" ]]; then
     run rm "$HOME/.local/bin/$b"; say "removed $HOME/.local/bin/$b (no longer part of claude-worksessions)"
   fi
@@ -668,44 +613,10 @@ PY
   esac
 fi
 
-# The Work sessions sidebar: packaged here as a .vsix (no npm) and installed with `code`,
-# at the repo's VERSION, so --update brings it along.
-local ext_id="jviegas6.claude-worksessions" ext_want ext_have
-ext_want="$(<"$REPO/VERSION")"
-if ! command -v code >/dev/null 2>&1; then
-  say "no 'code' command — skipped the Work sessions sidebar (VS Code: Shell Command: Install 'code' command in PATH)"
-else
-  ext_have="$(code --list-extensions --show-versions 2>/dev/null | grep -i "^$ext_id@" | cut -d@ -f2)"
-  if [[ "$ext_have" == "$ext_want" ]]; then say "ok Work sessions sidebar $ext_want"
-  elif (( DRY )); then say "[dry-run] install the Work sessions sidebar $ext_want${ext_have:+ (have $ext_have)}"
-  else
-    local vsix="$(mktemp -d)/claude-worksessions.vsix"
-    if "$PY" "$REPO/vscode/package_vsix.py" "$vsix" >/dev/null &&
-       code --install-extension "$vsix" --force >/dev/null 2>&1; then
-      say "installed the Work sessions sidebar $ext_want — reload VS Code windows to load it"
-    else
-      warn "could not install the Work sessions sidebar — try: code --install-extension $vsix"
-    fi
-  fi
-fi
+# The Work sessions sidebar and the yazi extras are gone (3.2.0). What an older release installed
+# (the VS Code extension, ~/.config/yazi files) is left in place; remove it yourself if unwanted.
 
-# --- 6. yazi ------------------------------------------------------------------------------
-if (( CWS_INSTALL_YAZI )); then
-  step "yazi"
-  local Y="$HOME/.config/yazi" f
-  render "$REPO/yazi/yazi.toml.tmpl" "$Y/yazi.toml"
-  for f in glow-style.json glow-style-light.json md-email.css md2html.sh; do
-    if [[ -f "$Y/$f" ]] && cmp -s "$REPO/yazi/$f" "$Y/$f"; then say "unchanged $Y/$f"; continue; fi
-    [[ -f "$Y/$f" ]] && backup "$Y/$f"
-    run mkdir -p "$Y"; run cp "$REPO/yazi/$f" "$Y/$f"; say "wrote $Y/$f"
-  done
-  run chmod +x "$Y/md2html.sh"
-  if [[ -d "$Y/plugins/piper.yazi" ]]; then say "ok piper plugin"
-  elif command -v ya >/dev/null; then run ya pkg add yazi-rs/plugins:piper
-  else warn "yazi not installed — skipped the piper plugin"; fi
-fi
-
-# --- 7. ~/.zshrc -----------------------------------------------------------------------
+# --- 6. ~/.zshrc -----------------------------------------------------------------------
 step "~/.zshrc"
 ZSHRC="$HOME/.zshrc"
 BEGIN="# >>> claude-worksessions >>>"
@@ -745,10 +656,12 @@ fi
 
 step "Done"
 (( UPDATE )) || version_notice
+[[ -f "$CWS_WORK_ROOT/_config/projects.json" ]] ||
+  say "No project or type list yet: claude-project init and claude-type init show a first one from your config; --apply writes it"
 # Linux usually starts bash; the commands live in ~/.zshrc, so zsh must be the login shell
 if [[ "${SHELL:t}" != zsh ]]; then
   warn "your login shell is ${SHELL:-unknown} — make it zsh so the commands load: chsh -s $(command -v zsh)"
 fi
-say "Open a new terminal (or: source ~/.zshrc), then try:  claude-new -l   ·   ws   ·   claude-audit"
+say "Open a new terminal (or: source ~/.zshrc), then try:  claude-new -l   ·   claude-search   ·   claude-audit"
 (( DRY )) && say "(dry run — nothing was changed)"
 exit 0

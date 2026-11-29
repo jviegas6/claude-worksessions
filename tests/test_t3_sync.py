@@ -138,18 +138,20 @@ def test_plan_renames_request_projects_only(t3, sync, tmp_path):
         ("rename", "09-00-00_a", "PROJ-1 · 2026-10-30 · A")]
 
 
-def test_plan_removes_only_empty_idle_projects_nobody_waits_on(t3, sync):
+def test_plan_removes_only_empty_idle_projects(t3, sync):
     idle = t3.request("2026/09/01/09-00-00_idle", {"ticket": "Other", "name": "idle"}, age_days=30)
     t3.project(idle, "Other · 2026-09-01 · idle")
     busy = t3.request("2026/09/02/09-00-00_busy", {"ticket": "Other", "name": "busy"}, age_days=30)
     t3.project(busy, "Other · 2026-09-02 · busy", threads=2)
+    # an old claude-wait flag no longer keeps a project
     waits = t3.request("2026/09/03/09-00-00_waits", {"ticket": "Other", "name": "waits",
                                                      "waiting": {"on": "other", "who": "Ana"}}, age_days=30)
     t3.project(waits, "Other · 2026-09-03 · waits")
     recent = t3.request("2026/09/04/09-00-00_recent", {"ticket": "Other", "name": "recent"}, age_days=2)
     t3.project(recent, "Other · 2026-09-04 · recent")
     changes = sync.plan(14)
-    assert [(c["action"], os.path.basename(c["path"])) for c in changes] == [("remove", "09-00-00_idle")]
+    assert sorted((c["action"], os.path.basename(c["path"])) for c in changes) == [
+        ("remove", "09-00-00_idle"), ("remove", "09-00-00_waits")]
     assert sync.plan(31) == []
 
 
@@ -326,7 +328,7 @@ def test_open_with_a_prompt_starts_a_thread(t3, sync, monkeypatch, home):
                         lambda cmd, **kw: opened.append(cmd) if cmd[0] in ("open", "xdg-open") else real_run(cmd, **kw))
     sync.main(["--open", str(d), "--prompt", "/weekly-review 2026-10-26"])
     real = os.path.realpath(str(d))
-    title = "Other · 2026-11-01 · weekly review"
+    title = "weekly review"
     # no thread used a model yet and nothing configured: t3 is left to choose
     assert t3.calls()[-1] == "thread start {} /weekly-review 2026-10-26 --title {}".format(real, title)
     assert opened == [[("open" if sys.platform == "darwin" else "xdg-open"), "t3code://threads/env-1/th-new"]]
@@ -348,7 +350,7 @@ def test_a_project_without_a_default_model_gets_the_last_one_used(t3, sync, monk
     t3.used("claudeAgent", "claude-opus-5-5", "2026-11-12T11:10:32Z")
     t3.used("codex", "gpt-x", "2026-11-12T12:00:00Z", deleted=True)
     assert _start_args(t3, sync, monkeypatch, d).endswith(
-        "--title Other · 2026-11-12 · ingestions --provider claudeAgent --model claude-opus-5-5")
+        "--title ingestions --provider claudeAgent --model claude-opus-5-5")
 
 
 def test_the_last_model_used_skips_a_disabled_instance(t3, sync, monkeypatch):
@@ -398,9 +400,9 @@ def test_open_starts_a_kickoff_thread_when_the_request_has_none(t3, sync, monkey
     real = os.path.realpath(str(d))
     log = "\n".join(t3.calls())
     start = log[log.index("thread start"):]
-    assert start.startswith("thread start {} New request opened by claude-new.\nTicket: BS-1 · Type: data quality\n"
-                            "Goal: the MD file\nDone when: sent\nRead .session.json, and thread.md".format(real))
-    assert start.endswith("--title BS-1 · 2026-11-04 · Ben")
+    assert start.startswith("thread start {} New request opened by claude-new.\nTicket: BS-1 · Task type: data quality\n"
+                            "Goal: the MD file\nDone when: sent\nRead .session.json. If the goal".format(real))
+    assert start.endswith("--title BS-1 · Ben")
     assert not any(c.startswith("app ") for c in t3.calls())
     assert opened == [[("open" if sys.platform == "darwin" else "xdg-open"), "t3code://threads/env-1/th-new"]]
     assert "thread started" in capsys.readouterr().out
@@ -424,7 +426,7 @@ def test_kickoff_leaves_the_instance_to_t3_even_with_an_old_profile(t3, sync, mo
     t3.server()
     _no_open(sync, monkeypatch)
     sync.open_in_t3(str(d), kickoff=True)
-    assert t3.calls()[-1].endswith("--title Other · 2026-11-04 · y")
+    assert t3.calls()[-1].endswith("--title y")
 
 
 def test_no_kickoff_outside_request_folders(t3, sync, home):
@@ -435,13 +437,17 @@ def test_no_kickoff_outside_request_folders(t3, sync, home):
                           "app {}".format(os.path.realpath(str(repo)))]
 
 
-def test_kickoff_names_the_project_and_type(t3, sync):
-    d = t3.request("2026/11/04/09-00-00_bare", {"name": "Bare", "ticket": "BS-1", "project": "contact360", "front": "data"})
-    assert sync.kickoff_prompt(str(d)).splitlines()[1] == "Ticket: BS-1 · Project: contact360 · Request type: data"
+def test_kickoff_names_the_project_by_its_title(t3, sync, home):
+    cfg = home / "work_sessions" / "_config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "projects.json").write_text(json.dumps({"projects": [
+        {"slug": "adhoc-data", "title": "Ad hoc Data", "aliases": ["ad-hoc/data"]}]}))
+    d = t3.request("2026/11/04/09-00-00_bare", {"name": "Bare", "ticket": "BS-1", "project": "ad-hoc", "front": "data"})
+    assert sync.kickoff_prompt(str(d)).splitlines()[1] == "Ticket: BS-1 · Project: Ad hoc Data"
 
 
-@pytest.mark.parametrize("extra,want", [({"project": "contact360", "front": "data", "ticket": "BS-1"}, "[data] BS-1 · Ben"),
-                                        ({"project": "contact360", "front": "data", "ticket": "Other"}, "[data] Ben"),
+@pytest.mark.parametrize("extra,want", [({"project": "contact360", "front": "data", "ticket": "BS-1"}, "BS-1 · Ben"),
+                                        ({"project": "contact360", "front": "data", "ticket": "Other"}, "Ben"),
                                         ({"project": "ad-hoc", "front": "data", "ticket": "BS-1"}, "BS-1 · Ben"),
                                         ({"project": "ad-hoc", "front": "data", "ticket": "Other"}, "Ben")])
 def test_placed_request_titles_its_thread(t3, sync, monkeypatch, extra, want):

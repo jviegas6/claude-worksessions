@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""claude-area: the T3 Code adapter that puts a request under its project's heading.
+"""claude-area: the T3 Code adapter that puts a request under its heading, project/type.
 
-  claude-area --dir DIR PROJECT     put the request in DIR under PROJECT's heading (a running
-                                    thread carries on)
+  claude-area --dir DIR PROJECT [TYPE]
+                                    put the request in DIR under the heading PROJECT/TYPE (no
+                                    TYPE: the project's own heading); a running thread carries on
   claude-area --dir DIR none        take it out: T3 shows the folder on its own
-  claude-area --anchors             make sure every active project's heading shows in T3
+  claude-area --anchors             make sure every heading in use shows in T3
   claude-area --gc                  compact the snapshot data and show its size
 
-claude-project decides the project and runs this through CWS_PLACE_CMD (the t3 preset); it isn't
-meant to be run by hand. Projects come from _config/projects.json.
+claude-project and claude-type decide the project and type and run this through CWS_PLACE_CMD
+(the t3 preset); it isn't meant to be run by hand. Both lists come from _config/projects.json.
 
 T3's sidebar has two levels, a heading and its threads, and groups the folders that share a git
 remote. So each heading is one git directory outside the synced work root, with a placeholder
 remote that is never pushed to, and a request's `.git` is a one-line file pointing at it. That
 file is all that changes: the folder stays where it is, so transcripts, the audit and a running
 thread are not touched. T3 caches a project's repository for up to 15 minutes, so a change shows
-up in its sidebar by then. A project that was an ad-hoc request type before 4.0 (alias
-"ad-hoc/<type>") keeps that heading's git directory, so its old requests stay with it.
+up in its sidebar by then. T3 names the heading after the remote's last two parts, so the remote
+of contact360/data is https://sessions.invalid/contact360/data.git. Headings from before 4.0
+(ad-hoc/<type>) are the same git directories, so old requests stay with them.
 
 T3 shows a heading only when it has two projects, so each one also has an anchor: an empty project
 outside the work root that T3 hides. It keeps the heading there from the first session on.
@@ -47,7 +49,6 @@ def load_audit():
 CA = load_audit()
 HOME = os.path.expanduser("~")
 ROOT = os.path.realpath(CA.DEFAULT_ROOT)
-ADHOC = "ad-hoc"
 REMOTE = "https://sessions.invalid/{}.git"      # .invalid never resolves, so it can't be pushed to
 # T3 snapshots the folder on every turn. These change constantly or are large and binary, and
 # T3's diffs add nothing for them; everything else stays in the snapshots.
@@ -76,12 +77,9 @@ def store():
     return CA.CONFIG.get("CWS_AREAS_DIR") or os.path.join(HOME, ".local", "share", "claude-worksessions", "areas")
 
 
-def group_of(p):
-    """The heading a project's requests sit under: its pre-4.0 ad-hoc heading if it was one."""
-    for alias in p.get("aliases") or []:
-        if alias.startswith(ADHOC + "/"):
-            return alias
-    return "sessions/" + p["slug"]
+def group_of(p, t=None):
+    """The heading: project/type; with no type, the project's own (sessions/<project>)."""
+    return "{}/{}".format(p["slug"], t["slug"]) if t else "sessions/" + p["slug"]
 
 
 def gitdir(group):
@@ -172,15 +170,20 @@ def clear(path):
         os.remove(p)
 
 
-def place(path, slug):
-    """Point the request's .git at its project's heading. Only that file changes."""
+def place(path, slug, type_slug=None):
+    """Point the request's .git at its heading. Only that file changes."""
     pointer_of(path)
     p = CA.project_index().get((slug or "").lower())
     if not p:
         raise SystemExit("claude-area: no project {!r} in {}".format(slug, CA.projects_path()))
-    group = group_of(p)
+    t = None
+    if type_slug:
+        t = CA.project_index(None, "types").get(type_slug.lower())
+        if not t:
+            raise SystemExit("claude-area: no type {!r} in {}".format(type_slug, CA.projects_path()))
+    group = group_of(p, t)
     g = ensure_gitdir(group)
-    ensure_anchor(group, p["title"])
+    ensure_anchor(group, "{} / {}".format(p["title"], t["title"]) if t else p["title"])
     dot = os.path.join(path, ".git")
     with open(dot + ".tmp", "w", encoding="utf-8") as fh:
         fh.write("gitdir: {}\n".format(g))
@@ -204,22 +207,22 @@ def compact():
 def main(argv=None):
     p = argparse.ArgumentParser(prog="claude-area", description=__doc__.split("\n")[1])
     p.add_argument("project", nargs="?", help="the project's slug, or none")
+    p.add_argument("type", nargs="?", default="", help="the type's slug")
     p.add_argument("--dir", default=".", help="the request folder (default: the current one)")
     p.add_argument("--anchors", action="store_true", help="make sure every heading shows in T3")
     p.add_argument("--gc", action="store_true", help="compact the snapshot data and show its size")
     a = p.parse_args(argv)
     if a.anchors:
-        for x in CA.load_projects()["projects"]:
-            if x.get("active", True):
-                ensure_gitdir(group_of(x))
-                ensure_anchor(group_of(x), x["title"])
+        for g in sorted(glob.glob(os.path.join(store(), "*.git"))):
+            group = os.path.basename(g)[:-4].replace("--", "/")
+            ensure_anchor(group)
     elif a.gc:
         compact()
     elif a.project == "none":
         clear(request_dir(a.dir))
         print("Taken out of its group.")
     elif a.project:
-        print("T3 heading: " + place(request_dir(a.dir), a.project) + " (shows within 15 minutes)")
+        print("T3 heading: " + place(request_dir(a.dir), a.project, a.type) + " (shows within 15 minutes)")
     else:
         p.print_usage()
 

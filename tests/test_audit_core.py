@@ -166,7 +166,7 @@ def test_a_session_copied_into_another_home_counts_once(audit, home):
 @pytest.mark.parametrize("conf,key,want", [
     ({"CWS_OPEN_CMD": "code {dir}"}, "CWS_OPEN_CMD", "code {dir}"),
     ({"CWS_OPEN": "t3"}, "CWS_OPEN_CMD", "claude-t3-sync --open {dir} --prompt {prompt}"),   # before 3.1
-    ({"CWS_APP": "t3"}, "CWS_PLACE_CMD", "claude-area --dir {dir} {project}"),
+    ({"CWS_APP": "t3"}, "CWS_PLACE_CMD", "claude-area --dir {dir} {project} {type}"),
     ({"CWS_APP": "Paseo"}, "CWS_RESUME_CMD", "claude-paseo --resume {session} --dir {dir}"),
     ({"CWS_APP": "t3", "CWS_OPEN_CMD": ""}, "CWS_OPEN_CMD", ""),                  # set empty: nothing
     ({"CWS_APP": "nope"}, "CWS_OPEN_CMD", ""),
@@ -241,14 +241,14 @@ def test_session_meta_variants(audit, home):
                                      "session_types": {"sid": "permissions"}, "audit": False})
     m = audit.session_meta(str(d))
     assert m == {"found": True, "ticket": "DATA-1", "task_type": "tooling",
-                 "session_types": {"sid": "permissions"}, "audit": False, "project": ""}
+                 "session_types": {"sid": "permissions"}, "audit": False, "project": "", "type": ""}
     assert audit.session_meta(str(d)) is m  # cached
 
     bad = home / "work_sessions" / "bad"
     bad.mkdir()
     (bad / ".session.json").write_text("{not json")
     assert audit.session_meta(str(bad)) == {"found": False, "ticket": "", "task_type": "",
-                                            "session_types": {}, "audit": True, "project": ""}
+                                            "session_types": {}, "audit": True, "project": "", "type": ""}
     assert audit.session_meta(str(home / "nofolder"))["audit"] is True
 
 

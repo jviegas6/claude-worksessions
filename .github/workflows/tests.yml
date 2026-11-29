@@ -44,6 +44,7 @@ jobs:
           claude-new -h >/dev/null
           claude-new -l
           claude-project --help >/dev/null
+          claude-type --help >/dev/null
           claude-paseo --help >/dev/null
           claude-audit --help >/dev/null
           claude-search --help >/dev/null

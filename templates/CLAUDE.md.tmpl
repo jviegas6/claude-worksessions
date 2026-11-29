@@ -22,16 +22,18 @@ offers to continue in it. `-n` keeps the session out of the audit and the weekly
 The ticket puts the session on the right tracker row in the weekly review. If a request has no
 ticket and the work clearly belongs to one, say so.
 
-## Projects
+## Projects and types
 
-A request belongs to one project, from the list `claude-project` shows; `claude-new` picks it.
-"This is Contact360", "move it to permissions": run `claude-project set <slug>` in the request
-folder and say so in one line. Never add a project yourself: when none fits, say which one you'd
-add and give the command (`claude-project add "Title"`) for the user to run.
+A request has one project and one type, from the lists `claude-project` and `claude-type` show;
+`claude-new` picks both, and the app shows the request under `project/type`. "This is
+Contact360": run `claude-project set Contact360` in the request folder; "it's networking", "move
+it to access": `claude-type set networking`. Say so in one line. Never add a project or a type
+yourself: when none fits, say which one you'd add and give the command (`claude-project add
+"Title"` or `claude-type add "Title"`) for the user to run.
 
 When an investigation finds work to do, suggest spinning it off in the `Next, if you want:` line.
 On yes, start a request for it with
-`zsh -ic 'claude-new -a --new -t TICKET -A PROJECT -g "GOAL" --prompt "WHAT WAS FOUND, AND THIS FOLDER" "NAME"'`
+`zsh -ic 'claude-new -a --new -t TICKET -A PROJECT -F TYPE -g "GOAL" --prompt "WHAT WAS FOUND, AND THIS FOLDER" "NAME"'`
 and say what you started.
 
 ## Finding and reviewing

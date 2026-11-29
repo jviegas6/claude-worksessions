@@ -4,37 +4,45 @@
   claude-project                          the list: slug, title, section, active
   claude-project add "Title" [--section S] [--force]
                                           a new project, after the checks below
-  claude-project rename SLUG "New title"  a new title; the slug, and every request in it, stay
-  claude-project retire SLUG              no longer offered; its requests keep it
+  claude-project rename NAME "New title"  a new title; the slug, and every request in it, stay
+  claude-project retire NAME              no longer offered; its requests keep it
   claude-project merge FROM INTO [--apply]
                                           FROM's requests go to INTO; FROM becomes INTO's alias
-  claude-project init [--apply]           a first list from CWS_PROJECTS and CWS_TYPES
-  claude-project set SLUG [--dir DIR]     put the request in DIR (default: here) in SLUG
-  claude-project pick [--dir DIR] [--project SLUG]
-                                          choose a new request's project: SLUG if given, else
-                                          the ticket's last one, else the model's pick from the
-                                          active list; nothing fits: the fallback project
+  claude-project init [--apply]           a first list from CWS_PROJECTS, plus "Ad hoc"
+  claude-project set NAME [--dir DIR]     put the request in DIR (default: here) in project NAME
+  claude-project pick [--dir DIR] [--project NAME] [--type NAME]
+                                          choose a new request's project and type: NAME if
+                                          given, else the ticket's last one, else the model's
+                                          pick from the active lists; nothing fits: the fallback
   claude-project backfill CSV [--apply]   set the project of older requests from a reviewed
                                           list (columns project,folder)
   claude-project undo LOG                 put back what a merge or backfill changed
 
-The list lives in _config/projects.json and only this command writes it. A new project must:
+claude-type does the same for the type list (no sections; CWS_TYPES_MAX, default 12):
+`claude-type`, `claude-type add "Title"`, `claude-type set NAME`, and so on.
+
+A request has one project and one type, and T3 shows it under the heading project/type
+(e.g. contact360/data). NAME is a slug, a title or an alias, in any case.
+
+The lists live in _config/projects.json and only these commands write it. A new entry must:
   - be 3-40 characters, start with a letter, and use only letters, digits, spaces and & - /
   - not be a near-copy of an existing title, slug or alias (case, plurals, "ad hoc"/"adhoc"/
     "ad-hoc" and close spellings count as the same): it says which one and stops; --force adds
     it anyway
-  - fit under CWS_PROJECTS_MAX active projects (default 20): retire or merge one first
+  - fit under CWS_PROJECTS_MAX active projects (default 20) or CWS_TYPES_MAX active types
+    (default 12): retire or merge one first
 
-Neither claude-new nor the model ever adds a project: a pick is one of the active projects or
-none, and none means the fallback ("fallback" in the file). Setting a project writes it to
-.session.json and runs CWS_PLACE_CMD, which puts the request under its heading in the app
-(T3: claude-area; Paseo: claude-paseo); a failing app command is reported, never fatal.
+Neither claude-new nor the model ever adds a project or a type: a pick is one of the active ones
+or none, and none means the fallback ("fallback" and "type_fallback" in the file). Setting either
+writes it to .session.json and runs CWS_PLACE_CMD, which puts the request under its heading in the
+app (T3: claude-area; Paseo: claude-paseo); a failing app command is reported, never fatal.
 """
 
 import argparse
 import csv
 import datetime as dt
 import difflib
+import glob
 import importlib.machinery
 import importlib.util
 import json
@@ -44,7 +52,7 @@ import sys
 
 
 def load_audit():
-    """claude-audit, for the configuration and the project registry."""
+    """claude-audit, for the configuration and the registry."""
     path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "claude-audit")
     if not os.path.isfile(path):
         path = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude-audit")
@@ -60,14 +68,22 @@ ROOT = os.path.realpath(CA.DEFAULT_ROOT)
 HOME = os.path.expanduser("~")
 SECTIONS = ("Projects", "Issues", "Support & requests")
 TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 &/\-]{2,39}$")
-FALLBACK = {"slug": "unsorted", "title": "Unsorted", "aliases": [], "active": True, "section": ""}
+ADHOC = {"slug": "ad-hoc", "title": "Ad hoc", "aliases": [], "active": True, "section": ""}
+
+# The two lists. key: where it is in projects.json; fb: its fallback's key; field: its key in
+# .session.json ("front" is the type's name from before 4.0, kept so old requests need no rewrite).
+PROJECT = {"key": "projects", "fb": "fallback", "field": "project", "max": "CWS_PROJECTS_MAX",
+           "max_default": 20, "cmd": "claude-project", "word": "project", "sections": True}
+TYPE = {"key": "types", "fb": "type_fallback", "field": "front", "max": "CWS_TYPES_MAX",
+        "max_default": 12, "cmd": "claude-type", "word": "type", "sections": False}
+K = PROJECT    # the list this run works on: claude-type sets TYPE
 
 
 def die(msg):
-    raise SystemExit("claude-project: " + msg)
+    raise SystemExit("{}: {}".format(K["cmd"], msg))
 
 
-# ------------------------------------------------------------------------ the list
+# ------------------------------------------------------------------------ the lists
 
 def read():
     return CA.load_projects(ROOT)
@@ -102,10 +118,14 @@ def names_of(p):
     return [p["slug"], p["title"]] + list(p.get("aliases") or [])
 
 
-def near(title, reg):
-    """The existing project TITLE is a near-copy of, or None."""
+def entries(reg, k=None):
+    return reg.get((k or K)["key"]) or []
+
+
+def near(title, items):
+    """The entry in ITEMS that TITLE is a near-copy of, or None."""
     n = normal(title)
-    for p in reg["projects"]:
+    for p in items:
         for name in names_of(p):
             m = normal(name)
             if n == m or (len(n) > 4 and difflib.SequenceMatcher(None, n, m).ratio() >= 0.85):
@@ -113,70 +133,98 @@ def near(title, reg):
     return None
 
 
-def find(reg, slug):
-    p = CA.project_index(reg).get((slug or "").lower())
+def lookup(reg, name, k=None):
+    """The entry NAME means (slug, alias or title, any case), or None."""
+    k = k or K
+    name = (name or "").strip()
+    if not name:
+        return None
+    hit = CA.project_index(reg, k["key"]).get(name.lower())
+    if hit:
+        return hit
+    n = normal(name)
+    return next((p for p in entries(reg, k) if normal(p["title"]) == n), None)
+
+
+def find(reg, name, k=None):
+    k = k or K
+    p = lookup(reg, name, k)
     if not p:
-        die("no project {!r}. Projects: {}".format(slug, ", ".join(x["slug"] for x in reg["projects"]) or "(none yet)"))
+        raise SystemExit("{}: no {} {!r}. {}s: {}".format(k["cmd"], k["word"], name, k["word"].capitalize(),
+                                                          ", ".join(x["slug"] for x in active(reg, k)) or "(none yet)"))
     return p
 
 
-def active(reg):
-    return [p for p in reg["projects"] if p.get("active", True)]
+def active(reg, k=None):
+    return [p for p in entries(reg, k) if p.get("active", True)]
 
 
 def cap():
     try:
-        return int(CA.CONFIG.get("CWS_PROJECTS_MAX") or 20)
+        return int(CA.CONFIG.get(K["max"]) or K["max_default"])
     except ValueError:
-        return 20
+        return K["max_default"]
 
 
 def show(reg):
-    if not reg["projects"]:
-        print("No projects yet: claude-project init, or claude-project add \"Title\".")
+    if not entries(reg):
+        print("No {w}s yet: {c} init, or {c} add \"Title\".".format(w=K["word"], c=K["cmd"]))
         return
-    print("{:<26} {:<30} {:<19} {}".format("slug", "title", "section", ""))
-    for p in sorted(reg["projects"], key=lambda p: (not p.get("active", True), p["title"].lower())):
+    if K["sections"]:
+        print("{:<26} {:<30} {:<19} {}".format("slug", "title", "section", ""))
+    else:
+        print("{:<26} {:<30} {}".format("slug", "title", ""))
+    for p in sorted(entries(reg), key=lambda p: (not p.get("active", True), p["title"].lower())):
         flags = []
         if not p.get("active", True):
             flags.append("retired" + (" → " + p["merged_into"] if p.get("merged_into") else ""))
-        if p["slug"] == reg.get("fallback"):
+        if p["slug"] == reg.get(K["fb"]):
             flags.append("fallback")
-        print("{:<26} {:<30} {:<19} {}".format(p["slug"], p["title"], p.get("section") or "-", ", ".join(flags)))
-    print("\n{} active of at most {} (CWS_PROJECTS_MAX).".format(len(active(reg)), cap()))
+        if K["sections"]:
+            print("{:<26} {:<30} {:<19} {}".format(p["slug"], p["title"], p.get("section") or "-", ", ".join(flags)))
+        else:
+            print("{:<26} {:<30} {}".format(p["slug"], p["title"], ", ".join(flags)))
+    print("\n{} active of at most {} ({}).".format(len(active(reg)), cap(), K["max"]))
 
 
-def add(title, section="", force=False):
+def check_title(title):
     title = " ".join((title or "").split())
     if not TITLE_RE.match(title):
         die("{!r}: a title is 3-40 characters, starts with a letter, and uses only letters, digits, "
             "spaces and & - /".format(title))
+    return title
+
+
+def add(title, section="", force=False):
+    title = check_title(title)
+    if section and not K["sections"]:
+        die("a {} has no section".format(K["word"]))
     if section and section not in SECTIONS:
         die("section must be one of: " + ", ".join(SECTIONS))
     reg = read()
     slug = slugify(title)
-    clash = CA.project_index(reg).get(slug)
+    clash = CA.project_index(reg, K["key"]).get(slug)
     if clash:
         die("{!r} is already {} ({})".format(title, clash["title"], clash["slug"]))
-    similar = near(title, reg)
+    similar = near(title, entries(reg))
     if similar and not force:
         die("did you mean {} ({})? --force adds {!r} anyway".format(similar["title"], similar["slug"], title))
     if len(active(reg)) >= cap():
-        die("{} active projects already (CWS_PROJECTS_MAX): retire or merge one first".format(len(active(reg))))
-    reg["projects"].append({"slug": slug, "title": title, "aliases": [], "active": True, "section": section})
+        die("{} active {}s already ({}): retire or merge one first".format(len(active(reg)), K["word"], K["max"]))
+    entry = {"slug": slug, "title": title, "aliases": [], "active": True}
+    if K["sections"]:
+        entry["section"] = section
+    reg[K["key"]] = entries(reg) + [entry]
     write(reg)
     print("Added {} ({}).".format(title, slug))
     return slug
 
 
-def rename(slug, title):
-    title = " ".join((title or "").split())
-    if not TITLE_RE.match(title):
-        die("{!r}: a title is 3-40 characters, starts with a letter, and uses only letters, digits, "
-            "spaces and & - /".format(title))
+def rename(name, title):
+    title = check_title(title)
     reg = read()
-    p = find(reg, slug)
-    other = near(title, {"projects": [x for x in reg["projects"] if x is not p]})
+    p = find(reg, name)
+    other = near(title, [x for x in entries(reg) if x is not p])
     if other:
         die("{!r} is too close to {} ({})".format(title, other["title"], other["slug"]))
     old, p["title"] = p["title"], title
@@ -184,11 +232,11 @@ def rename(slug, title):
     print("{} → {} (slug {} unchanged).".format(old, title, p["slug"]))
 
 
-def retire(slug):
+def retire(name):
     reg = read()
-    p = find(reg, slug)
-    if p["slug"] == reg.get("fallback"):
-        die("{} is the fallback project; it can't be retired".format(p["slug"]))
+    p = find(reg, name)
+    if p["slug"] == reg.get(K["fb"]):
+        die("{} is the fallback {}; it can't be retired".format(p["slug"], K["word"]))
     p["active"] = False
     write(reg)
     print("Retired {}: no longer offered; its requests keep it.".format(p["title"]))
@@ -231,24 +279,37 @@ def write_meta(path, **values):
     os.replace(tmp, os.path.join(path, ".session.json"))
 
 
-def place(path, p):
-    """Tell the app (CWS_PLACE_CMD). Its failure is reported, not raised."""
+def heading(meta, reg):
+    """The request's heading, project/type, as far as it has them."""
+    p, t = CA.project_of(meta, reg), CA.type_of(meta, reg)
+    return "/".join(x["slug"] for x in (p, t) if x)
+
+
+def place(path, reg):
+    """Tell the app (CWS_PLACE_CMD) where the request now belongs. Its failure is reported, not
+    raised; a request with no project isn't placed."""
+    meta = read_meta(path)
+    p, t = CA.project_of(meta, reg), CA.type_of(meta, reg)
     template = CA.app_cmd("CWS_PLACE_CMD")
-    if template and CA.run_template(template, dir=path, project=p["slug"], title=p["title"]):
-        print("claude-project: the app didn't take the change ({}); the request is still {} in "
-              ".session.json".format(template.split()[0], p["slug"]), file=sys.stderr)
+    if not p or not template:
+        return
+    if CA.run_template(template, dir=path, project=p["slug"], type=t["slug"] if t else "", title=p["title"]):
+        print("{}: the app didn't take the change ({}); the request is still {} in .session.json".format(
+            K["cmd"], template.split()[0], heading(meta, reg)), file=sys.stderr)
 
 
-def set_project(path, slug, reg=None, quiet=False):
+def set_value(path, name, reg=None, quiet=False):
+    """Set the request's project (claude-type: its type) and move it to its new heading."""
     reg = read() if reg is None else reg
-    p = find(reg, slug)
+    p = find(reg, name)
     if not p.get("active", True):
         die("{} is retired{}".format(p["title"], ": use " + p["merged_into"] if p.get("merged_into") else ""))
-    write_meta(path, project=p["slug"], front=None)
-    remember(read_meta(path).get("ticket"), p["slug"])
-    place(path, p)
+    write_meta(path, **{K["field"]: p["slug"]})
+    meta = read_meta(path)
+    remember(meta.get("ticket"), **{K["word"]: p["slug"]})
+    place(path, reg)
     if not quiet:
-        print("Project: {}".format(p["title"]))
+        print("{}: {} (heading {})".format(K["word"].capitalize(), p["title"], heading(meta, reg)))
     return p
 
 
@@ -256,9 +317,20 @@ def index_path():
     return os.path.join(HOME, ".local", "share", "claude-worksessions", "ticket-projects.json")
 
 
-def remember(ticket, slug):
-    """A ticket's latest project, kept locally: reading every .session.json through a synced
-    folder is slow, and claude-new waits for the answer."""
+def remembered(ticket):
+    """What the ticket was last: {"project": slug, "type": slug}, either may be missing."""
+    try:
+        with open(index_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    v = d.get(ticket or "") if isinstance(d, dict) else None
+    return {"project": v} if isinstance(v, str) else (v if isinstance(v, dict) else {})
+
+
+def remember(ticket, **values):
+    """A ticket's latest project and type, kept locally: reading every .session.json through a
+    synced folder is slow, and claude-new waits for the answer."""
     if not re.match(r"^[A-Z][A-Z0-9]+-\d+$", ticket or ""):
         return
     path = index_path()
@@ -269,28 +341,27 @@ def remember(ticket, slug):
         d = {}
     if not isinstance(d, dict):
         d = {}
-    d[ticket] = slug
+    d[ticket] = dict(remembered(ticket), **values)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(d, fh, indent=2)
     os.replace(path + ".tmp", path)
 
 
-def from_ticket(ticket, reg):
-    try:
-        with open(index_path(), encoding="utf-8") as fh:
-            slug = json.load(fh).get(ticket or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-    p = CA.project_index(reg).get((slug or "").lower())
+def from_ticket(ticket, reg, k):
+    p = lookup(reg, remembered(ticket).get(k["word"]), k)
     return p["slug"] if p and p.get("active", True) else ""
 
 
-ASK = """Which project does this work request belong to? Answer with ONLY the slug of one project
-from the list, or the word none if no project clearly fits. Do not invent a project.
+ASK = """Which project does this work request belong to, and what type of work is it? Answer with
+ONLY two words: the slug of one project from the list, then the slug of one type from the list.
+Write none for either one that doesn't clearly fit. Do not invent one.
 
 Projects (slug: title):
 {projects}
+
+Types (slug: title):
+{types}
 
 Request: {name}
 Goal: {goal}
@@ -298,55 +369,76 @@ Ticket: {ticket}
 """
 
 
-def from_model(meta, reg):
-    """The model's pick from the active list, or "" when it has no clear answer or fails."""
-    choices = [p for p in active(reg) if p["slug"] != reg.get("fallback")]
-    if not choices:
-        return ""
-    prompt = ASK.format(projects="\n".join("{}: {}".format(p["slug"], p["title"]) for p in choices),
-                        name=meta.get("name") or "", goal=meta.get("goal") or "", ticket=meta.get("ticket") or "")
+def choices(reg, k):
+    return [p for p in active(reg, k) if p["slug"] != reg.get(k["fb"])]
+
+
+def from_model(meta, reg, need_project=True, need_type=True):
+    """The model's (project, type) from the active lists; "" for one it has no clear answer
+    for, and both "" when it fails."""
+    ps = choices(reg, PROJECT) if need_project else []
+    ts = choices(reg, TYPE) if need_type else []
+    if not ps and not ts:
+        return "", ""
+    lines = lambda xs: "\n".join("{}: {}".format(p["slug"], p["title"]) for p in xs) or "(none: answer none)"
+    prompt = ASK.format(projects=lines(ps), types=lines(ts), name=meta.get("name") or "",
+                        goal=meta.get("goal") or "", ticket=meta.get("ticket") or "")
     try:
         answer = CA.llm(prompt, timeout=float(CA.CONFIG.get("CWS_PICK_TIMEOUT") or 30))
-    except Exception:          # any failure: claude-new carries on with the fallback
-        return ""
-    slugs = {p["slug"] for p in choices}
-    for word in re.findall(r"[a-z0-9][a-z0-9\-]*", (answer or "").lower()):
-        if word in slugs:
-            return word
-    return ""
+    except Exception:          # any failure: claude-new carries on with the fallbacks
+        return "", ""
+    words_ = re.findall(r"[a-z0-9][a-z0-9\-]*", (answer or "").lower())
+    first = lambda xs: next((w for w in words_ if w in {p["slug"] for p in xs}), "")
+    return first(ps), first(ts)
 
 
-def pick(path, hint=None):
-    """Choose a new request's project and set it. Never fails: with no list, or nothing that
-    fits, the request is left as it is or goes to the fallback."""
+def fallback(reg, k):
+    p = lookup(reg, reg.get(k["fb"]), k)
+    return p["slug"] if p else ""
+
+
+def pick(path, project=None, type_=None):
+    """Choose a new request's project and type and set them. Never fails: with no list, or
+    nothing that fits, the request goes to the fallback (or is left without one)."""
     reg = read()
     if not reg["projects"]:
         return None
     meta = read_meta(path)
-    slug = ""
-    if hint:
-        slug = find(reg, hint)["slug"]
-    slug = slug or from_ticket(meta.get("ticket"), reg) or from_model(meta, reg)
-    if not slug:
-        fb = reg.get("fallback")
-        if not fb or fb.lower() not in CA.project_index(reg):
-            return None
-        slug = fb
-        print("No project fits; it goes to {}. If it needs a new one: claude-project add \"<title>\", "
-              "then claude-project set <slug>.".format(CA.project_index(reg)[fb.lower()]["title"]))
-    return set_project(path, slug, reg)
+    ticket = meta.get("ticket")
+    p = find(reg, project, PROJECT)["slug"] if project else from_ticket(ticket, reg, PROJECT)
+    t = find(reg, type_, TYPE)["slug"] if type_ else from_ticket(ticket, reg, TYPE)
+    if not p or (not t and reg["types"]):
+        mp, mt = from_model(meta, reg, need_project=not p, need_type=not t)
+        p, t = p or mp, t or mt
+    missing = [k["word"] for k, v in ((PROJECT, p), (TYPE, t)) if not v and entries(reg, k)]
+    p, t = p or fallback(reg, PROJECT), t or fallback(reg, TYPE)
+    if missing:
+        print("No {} fits, so the fallback. If it needs a new one: claude-{} add \"<title>\", then "
+              "claude-{} set <name>.".format(" or ".join(missing), missing[0], missing[0]))
+    write_meta(path, **{k: v for k, v in (("project", p), ("front", t)) if v})
+    meta = read_meta(path)
+    remember(ticket, **{k: v for k, v in (("project", p), ("type", t)) if v})
+    place(path, reg)
+    if p or t:
+        print("Heading: {}".format(heading(meta, reg)))
+    return p, t
 
 
 # ------------------------------------------------------------------------ bulk changes
 
 def request_folders():
     pattern = os.path.join(ROOT, "[0-9]" * 4, "[0-9][0-9]", "[0-9][0-9]", "*", ".session.json")
-    import glob
     return sorted(os.path.dirname(m) for m in glob.glob(pattern))
 
 
 def log_path(kind):
     return os.path.join(ROOT, "_audit", "projects", "{}-{:%Y%m%d-%H%M%S}.jsonl".format(kind, dt.datetime.now()))
+
+
+def current(meta, reg):
+    """The slug of this list's entry the request has, or ""."""
+    p = (CA.project_of if K is PROJECT else CA.type_of)(meta, reg)
+    return p["slug"] if p else ""
 
 
 def apply_moves(moves, kind):
@@ -359,8 +451,8 @@ def apply_moves(moves, kind):
             before = read_meta(folder)
             out.write(json.dumps({"folder": folder, "project": before.get("project"),
                                   "front": before.get("front")}) + "\n")
-            write_meta(folder, project=slug, front=None)
-            place(folder, find(reg, slug))
+            write_meta(folder, **{K["field"]: slug})
+            place(folder, reg)
     return log
 
 
@@ -368,8 +460,8 @@ def merge(src, dst, apply=False):
     reg = read()
     a, b = find(reg, src), find(reg, dst)
     if a is b:
-        die("{} and {} are the same project".format(src, dst))
-    moves = [(f, b["slug"]) for f in request_folders() if (CA.project_of(read_meta(f), reg) or {}).get("slug") == a["slug"]]
+        die("{} and {} are the same {}".format(src, dst, K["word"]))
+    moves = [(f, b["slug"]) for f in request_folders() if current(read_meta(f), reg) == a["slug"]]
     print("{} request(s) from {} to {}; {} becomes an alias of {}.".format(len(moves), a["title"], b["title"],
                                                                           a["slug"], b["title"]))
     if not apply:
@@ -380,19 +472,20 @@ def merge(src, dst, apply=False):
     a, b = find(reg, src), find(reg, dst)
     b["aliases"] = sorted(set(b.get("aliases") or []) | {a["slug"]} | set(a.get("aliases") or []))
     a.update(active=False, merged_into=b["slug"], aliases=[])
-    if reg.get("fallback") == a["slug"]:
-        reg["fallback"] = b["slug"]
+    if reg.get(K["fb"]) == a["slug"]:
+        reg[K["fb"]] = b["slug"]
     write(reg)
-    print("Merged." + (" Undo the moves: claude-project undo {}".format(log) if log else ""))
+    print("Merged." + (" Undo the moves: {} undo {}".format(K["cmd"], log) if log else ""))
 
 
 def backfill(path_csv, apply=False):
     reg = read()
+    col = K["word"]
     with open(path_csv, newline="", encoding="utf-8") as fh:
-        rows = [r for r in csv.DictReader(fh) if r.get("project") and r.get("folder")]
+        rows = [r for r in csv.DictReader(fh) if r.get(col) and r.get("folder")]
     moves, counts = [], {}
     for r in rows:
-        slug = find(reg, r["project"])["slug"]
+        slug = find(reg, r[col])["slug"]
         counts[slug] = counts.get(slug, 0) + 1
         if read_meta(r["folder"]):
             moves.append((r["folder"], slug))
@@ -402,7 +495,7 @@ def backfill(path_csv, apply=False):
         print("{} request(s). Nothing changed: add --apply.".format(len(moves)))
         return
     log = apply_moves(moves, "backfill")
-    print("Set {} request(s). Undo: claude-project undo {}".format(len(moves), log))
+    print("Set {} request(s). Undo: {} undo {}".format(len(moves), K["cmd"], log))
 
 
 def undo(log):
@@ -415,27 +508,40 @@ def undo(log):
     print("Put back {} request(s). The app's headings follow on their next placement.".format(count))
 
 
-def init(apply=False):
-    """A first list from what the config already has: each CWS_PROJECTS entry, an "Ad hoc ..."
-    project per CWS_TYPES type (with the old ad-hoc/<type> as its alias), and the fallback."""
-    reg = read()
-    if reg["projects"]:
-        die("{} already has {} project(s)".format(CA.projects_path(ROOT), len(reg["projects"])))
-    words = lambda key: [w for w in re.split(r"[,\s]+", CA.CONFIG.get(key) or "") if w]
-    seen, out = set(), []
-    for slug in words("CWS_PROJECTS"):
-        title = slug if not re.search(r"[-_]", slug) else " ".join(w.capitalize() for w in re.split(r"[-_]", slug))
-        title = title[:1].upper() + title[1:]
-        out.append({"slug": slugify(slug), "title": title, "aliases": [], "active": True, "section": ""})
-    for t in words("CWS_TYPES"):
-        out.append({"slug": "adhoc-" + slugify(t), "title": "Ad hoc " + t.replace("-", " ").title(),
-                    "aliases": ["ad-hoc/" + t.lower()], "active": True, "section": ""})
-    out.append(dict(FALLBACK))
-    reg = {"version": 1, "fallback": FALLBACK["slug"], "projects": []}
+def words(key):
+    return [w for w in re.split(r"[,\s]+", CA.CONFIG.get(key) or "") if w]
+
+
+def first_list():
+    """The first entries from the config: each CWS_PROJECTS entry plus Ad hoc (the fallback, as
+    before 4.0); or each CWS_TYPES type, the last one the fallback (as before 4.0)."""
+    out = []
+    if K is PROJECT:
+        for slug in words("CWS_PROJECTS"):
+            title = slug if not re.search(r"[-_]", slug) else " ".join(w.capitalize() for w in re.split(r"[-_]", slug))
+            out.append({"slug": slugify(slug), "title": title[:1].upper() + title[1:], "aliases": [],
+                        "active": True, "section": ""})
+        out.append(dict(ADHOC))
+        fb = ADHOC["slug"]
+    else:
+        for t in words("CWS_TYPES"):
+            out.append({"slug": slugify(t), "title": t.replace("-", " ").capitalize(), "aliases": [], "active": True})
+        fb = out[-1]["slug"] if out else ""
+    seen, unique = set(), []
     for p in out:
         if p["slug"] not in seen:
             seen.add(p["slug"])
-            reg["projects"].append(p)
+            unique.append(p)
+    return unique, fb
+
+
+def init(apply=False):
+    reg = read()
+    if entries(reg):
+        die("{} already has {} {}(s)".format(CA.projects_path(ROOT), len(entries(reg)), K["word"]))
+    items, fb = first_list()
+    reg[K["key"]], reg[K["fb"]] = items, fb
+    reg.setdefault("version", 1)
     show(reg)
     if not apply:
         print("Nothing written: add --apply, then rename, merge or retire to taste.")
@@ -444,8 +550,11 @@ def init(apply=False):
     print("Wrote {}.".format(CA.projects_path(ROOT)))
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(prog="claude-project", description=__doc__.split("\n")[0],
+def main(argv=None, kind=None):
+    global K
+    K = kind or PROJECT
+    doc = __doc__ if K is PROJECT else __doc__.replace("claude-project", "claude-type")
+    p = argparse.ArgumentParser(prog=K["cmd"], description=doc.split("\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", nargs="?", default="list",
                    choices=["list", "add", "rename", "retire", "merge", "init", "set", "pick", "backfill", "undo"])
@@ -455,6 +564,7 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true", help="with merge, init, backfill: make the change")
     p.add_argument("--dir", default=".", help="with set, pick: the request folder (default: here)")
     p.add_argument("--project", default="", help="with pick: use this project")
+    p.add_argument("--type", default="", help="with pick: use this type")
     a = p.parse_args(argv)
     need = {"add": 1, "rename": 2, "retire": 1, "merge": 2, "set": 1, "backfill": 1, "undo": 1}
     if len(a.args) < need.get(a.action, 0):
@@ -466,15 +576,15 @@ def main(argv=None):
     elif a.action == "rename":
         rename(a.args[0], " ".join(a.args[1:]))
     elif a.action == "retire":
-        retire(a.args[0])
+        retire(" ".join(a.args))
     elif a.action == "merge":
         merge(a.args[0], a.args[1], a.apply)
     elif a.action == "init":
         init(a.apply)
     elif a.action == "set":
-        set_project(request_dir(a.dir), a.args[0])
+        set_value(request_dir(a.dir), " ".join(a.args))
     elif a.action == "pick":
-        pick(request_dir(a.dir), a.project or None)
+        pick(request_dir(a.dir), a.project or None, a.type or None)
     elif a.action == "backfill":
         backfill(a.args[0], a.apply)
     else:

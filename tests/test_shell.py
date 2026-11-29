@@ -660,9 +660,11 @@ def test_claude_new_project_flag_passes_through(tmp_path):
     assert lines[0].endswith(" [--project] [contact360]") and lines[1].startswith("claude-paseo [--open] ")
 
 
-def test_claude_new_front_is_gone(tmp_path):
-    r = run_new(tmp_path, '-t Other -F data "x"')
-    assert r.returncode == 1 and "-F is gone" in r.stderr
+def test_claude_new_type_flag_passes_through(tmp_path):
+    path, log = area_stubs(tmp_path)
+    r = run_new(tmp_path, '-n --new -t Other -A "Ad hoc" -F data "x"', PATH=path, CWS_APP="paseo")
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().splitlines()[0].endswith(" [--project] [Ad hoc] [--type] [data]")
 
 
 def test_the_project_reaches_the_open_cmd(tmp_path):

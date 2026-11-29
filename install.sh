@@ -570,7 +570,7 @@ done
 # --- 5. commands -----------------------------------------------------------------
 step "Commands"
 local b
-for b in claude-audit claude-search claude-sessions claude-md-email claude-retro claude-project claude-t3-sync claude-area claude-paseo; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
+for b in claude-audit claude-search claude-sessions claude-md-email claude-retro claude-project claude-type claude-t3-sync claude-area claude-paseo; do link "$REPO/bin/$b" "$HOME/.local/bin/$b"; done
 # Removed commands (claude-plan in 3.0.0, claude-vscode in 3.1.0, the rest in 3.2.0): drop a link
 # that still points here
 for b in claude-plan claude-vscode claude-delete claude-hook-notfound claude-hook-vague claude-guard; do
@@ -657,7 +657,7 @@ fi
 step "Done"
 (( UPDATE )) || version_notice
 [[ -f "$CWS_WORK_ROOT/_config/projects.json" ]] ||
-  say "No project list yet: claude-project init shows a first one from your config; --apply writes it"
+  say "No project or type list yet: claude-project init and claude-type init show a first one from your config; --apply writes it"
 # Linux usually starts bash; the commands live in ~/.zshrc, so zsh must be the login shell
 if [[ "${SHELL:t}" != zsh ]]; then
   warn "your login shell is ${SHELL:-unknown} — make it zsh so the commands load: chsh -s $(command -v zsh)"

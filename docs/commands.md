@@ -38,13 +38,17 @@ claude-project rename SLUG "New title"
 claude-project retire SLUG
 claude-project merge FROM INTO [--apply]
 claude-project init [--apply]
-claude-project set SLUG [--dir DIR]
-claude-project pick [--dir DIR] [--project SLUG]
+claude-project set NAME [--dir DIR]
+claude-project pick [--dir DIR] [--project NAME] [--type NAME]
 claude-project backfill CSV [--apply]
 claude-project undo LOG
 ```
 
-The list is `_config/projects.json`; nothing else writes it. Each project has a `slug` (derived
+`claude-type` takes the same commands for the type list (`claude-type`, `claude-type add
+"Title"`, `claude-type set NAME`, …), without sections and with `CWS_TYPES_MAX` (12). A request's
+heading in T3 is `project/type`. NAME is a slug, a title or an alias, in any case.
+
+The lists are in `_config/projects.json`; nothing else writes it. Each project has a `slug` (derived
 from the title, never typed), a `title` (the heading in the app), `aliases` (old values that
 still mean it), `active`, and an optional `section` (`Projects`, `Issues` or
 `Support & requests`) that puts its work in that part of the weekly report.
@@ -59,18 +63,18 @@ still mean it), `active`, and an optional `section` (`Projects`, `Issues` or
 
 `rename` changes only the title. `retire` stops offering a project; its requests keep it.
 `merge` moves FROM's requests to INTO (a dry run without `--apply`), makes FROM's slug and aliases
-INTO's aliases, and logs the moves for `undo`. `init` builds a first list from `CWS_PROJECTS` and
-`CWS_TYPES`: each project, an "Ad hoc <Type>" project per type with the alias `ad-hoc/<type>`
-(so requests from before 4.0 resolve to it), and the fallback `Unsorted`.
+INTO's aliases, and logs the moves for `undo`. `claude-project init` builds a first list from
+`CWS_PROJECTS` plus `Ad hoc` (the fallback); `claude-type init` from `CWS_TYPES`, the last one the
+fallback. Both keep the slugs requests already have, so nothing is rewritten.
 
-`set` writes the request's project to `.session.json` and runs `CWS_PLACE_CMD` to put it under
-the heading in the app; an app failure is reported, never fatal. `pick` (what `claude-new` runs)
-uses, in order: `--project`, the ticket's last project, the model's choice from the active list
-(`CWS_LLM_CMD`), else the fallback, with the `add` command to run if a new project is needed.
-Neither the model nor `claude-new` ever adds a project.
+`set` writes the request's project (`claude-type set`: its type) to `.session.json` and runs
+`CWS_PLACE_CMD` to move it to its heading in the app; an app failure is reported, never fatal.
+`pick` (what `claude-new` runs) uses, for each, in order: `--project` / `--type`, the ticket's last
+one, one model call over the active lists (`CWS_LLM_CMD`), else the fallback, with the `add`
+command to run if a new one is needed. Neither the model nor `claude-new` ever adds one.
 
-`backfill` sets the project of older requests from a reviewed CSV (`project,folder`); `undo`
-puts back what a merge or backfill changed.
+`backfill` sets the project (`claude-type`: the type) of older requests from a reviewed CSV
+(columns `project` or `type`, and `folder`); `undo` puts back what a merge or backfill changed.
 
 ## claude-search
 
@@ -237,12 +241,13 @@ open a new thread in the project). With no such thread (never run in T3, or dele
 (`t3 thread start`) and opens it. T3 runs it on its default Claude instance and model for the
 project (*Settings > Providers*); `--profile` and `CWS_T3_MODEL` are gone since 3.1.0.
 
-`claude-area --dir DIR PROJECT` puts a request under its project's heading in T3's sidebar
-(`none` takes it out, `--anchors` makes every active project's heading show, `--gc` compacts the
-data). T3 groups folders that share a git remote, so each project is one git directory outside
-the work root, with a placeholder remote, and the request's `.git` is a one-line pointer to it.
-Only that file changes; T3 shows the change within 15 minutes. A former ad-hoc type keeps its
-old heading.
+`claude-area --dir DIR PROJECT [TYPE]` puts a request under the heading `PROJECT/TYPE` in T3's
+sidebar (`none` takes it out, `--anchors` makes every heading in use show, `--gc` compacts the
+data). T3 groups folders that share a git remote and names the group after its last two parts,
+so each heading is one git directory outside the work root, with the placeholder remote
+`https://sessions.invalid/PROJECT/TYPE.git`, and the request's `.git` is a one-line pointer to it.
+Only that file changes; T3 shows the change within 15 minutes. `ad-hoc/<type>` headings from
+before 4.0 are the same git directories.
 
 ### Paseo: claude-paseo
 

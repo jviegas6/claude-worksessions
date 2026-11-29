@@ -7,7 +7,7 @@ How to use claude-worksessions day to day, by task. Every flag of every command 
 - [1. What it gives you](#1-what-it-gives-you)
 - [2. Installing and first setup](#2-installing-and-first-setup)
 - [3. Starting a piece of work](#3-starting-a-piece-of-work)
-- [4. Projects](#4-projects)
+- [4. Projects and types](#4-projects-and-types)
 - [5. Coming back to work](#5-coming-back-to-work)
 - [6. Finding past work](#6-finding-past-work)
 - [7. Where your time went: the audit](#7-where-your-time-went-the-audit)
@@ -23,9 +23,9 @@ How to use claude-worksessions day to day, by task. Every flag of every command 
 ## 1. What it gives you
 
 - **One folder per request**, `YYYY/MM/DD/HH-mm-ss_slug/`, with a `.session.json` holding its
-  ticket and project. Everything the agent writes for the request goes there.
-- **One label, the project**, from a list you control: `claude-new` picks it, the app shows the
-  request under it.
+  ticket, project and type. Everything the agent writes for the request goes there.
+- **A project and a type**, each from a list you control: `claude-new` picks both, and T3 shows
+  the request under the heading `project/type` (`contact360/data`, `ad-hoc/access`).
 - **Search** across every past session, by ticket or by what was said.
 - **An audit** of where your time went, per day, week and month, and the weekly review and
   report built on it.
@@ -35,11 +35,12 @@ How to use claude-worksessions day to day, by task. Every flag of every command 
 
 ## 2. Installing and first setup
 
-See the [README](../README.md#install). Then build your project list:
+See the [README](../README.md#install). Then build your two lists:
 
 ```sh
-claude-project init            # a first list from your config: shows it, writes nothing
+claude-project init            # a first project list from your config: shows it, writes nothing
 claude-project init --apply    # write it to _config/projects.json
+claude-type init --apply       # the same for the types
 ```
 
 Rename, merge or retire to taste (section 4). Pick your app in `_config/config.env`
@@ -51,12 +52,13 @@ Rename, merge or retire to taste (section 4). Pick your app in `_config/config.e
 claude-new "vnet peering issue"
 ```
 
-It asks for the Jira ticket (Enter for none), creates the folder, gives it a project and opens it
+It asks for the Jira ticket (Enter for none), creates the folder, gives it a project and a type, and opens it
 in the app with a first message that states the goal. Nothing else is asked.
 
 ```sh
 claude-new PROJ-123 cost pipeline            # a ticket-shaped first word is the ticket
 claude-new -A contact360 "dedupe accounts"   # its project, instead of the pick
+claude-new -A "Ad hoc" -F access "grant X"   # its project and type
 claude-new -n "try the new CLI"              # keep it out of the audit and the review
 claude-new --prompt /weekly-review weekly    # start straight into a skill
 ```
@@ -64,25 +66,33 @@ claude-new --prompt /weekly-review weekly    # start straight into a skill
 With a ticket that already has a request from the last two weeks, it offers to continue there.
 A clearly separate piece of work gets its own `claude-new`: a clean folder keeps both findable.
 
-## 4. Projects
+## 4. Projects and types
 
 ```sh
-claude-project                                # the list
+claude-project                                # the project list
 claude-project add "Ad hoc Data Issues" --section Issues
 claude-project rename new-data-sources "Data Sources Onboarding"
-claude-project merge adhoc-report adhoc-data --apply
+claude-project merge bi-migration architecture --apply
 claude-project retire bi-migration
-claude-project set contact360                 # this request's project
+claude-project set Contact360                 # this request's project
+
+claude-type                                   # the type list
+claude-type add "Job errors"
+claude-type set networking                    # this request's type
 ```
 
-The list can grow, but only through `add`, which stops a title that is malformed, a near-copy of
-an existing project (case, plurals, "ad hoc" spellings and close spellings count as the same), or
-one too many (`CWS_PROJECTS_MAX`, 20). The agent never adds a project: when nothing fits, a new
-request goes to the fallback (`Unsorted`) and you're told the `add` command to run.
+A request sits in T3 under `project/type`; `set` on either moves it there (within 15 minutes, and
+a running thread carries on). Names can be a slug, a title or an alias, in any case.
+
+Both lists can grow, but only through `add`, which stops a title that is malformed, a near-copy
+of an existing one (case, plurals, "ad hoc" spellings and close spellings count as the same), or
+one too many (`CWS_PROJECTS_MAX`, 20; `CWS_TYPES_MAX`, 12). The agent never adds one: when nothing
+fits, a new request goes to the fallback (`Ad hoc`, and the last type) and you're told the `add`
+command to run.
 
 A project's `section` (Projects, Issues, Support & requests) is where its work goes in the weekly
-report. Requests from before 4.0 keep their old values: an ad-hoc request of type `data` belongs
-to the project whose alias is `ad-hoc/data`.
+report. Requests from before 4.0 keep their values: an ad-hoc request of type `data` stays
+under `ad-hoc/data`.
 
 ## 5. Coming back to work
 
@@ -156,7 +166,7 @@ claude-md-email findings.md --open   # open as a web page instead
 ## 11. The app, the model and the login
 
 - **The app** is three templates, preset by `CWS_APP` ([Configuration](configuration.md#the-app)).
-  T3 Code shows a request under its project's heading through a `.git` pointer file; Paseo makes
+  T3 Code shows a request under its `project/type` heading through a `.git` pointer file; Paseo makes
   each project a Paseo project and each request a workspace. Anything else is a line, e.g.
   `CWS_OPEN_CMD="code {dir}"`.
 - **The model** for every model call is `CWS_LLM_CMD` ([Configuration](configuration.md#the-model)).
@@ -182,9 +192,10 @@ the shell block; the work root and Claude config dirs stay.
 |---|---|
 | `claude-new: command not found` | open a new terminal, or `source ~/.zshrc` |
 | A session is missing from the audit or has no ticket | it didn't start with `claude-new`, or ran outside a request folder |
-| Time shows under the wrong ticket or project | fix the ticket in `.session.json`, or `claude-project set <slug>`; the audit re-reads it every time |
+| Time shows under the wrong ticket or project | fix the ticket in `.session.json`, or `claude-project set <name>`; the audit re-reads it every time |
+| A request is under the wrong heading in T3 | `claude-project set <name>` or `claude-type set <name>` in its folder |
 | A session is missing from search | its config dir isn't in `CWS_CLAUDE_HOMES` |
-| A new request has no project | no `_config/projects.json` yet: `claude-project init --apply` |
+| A new request has no project | no `_config/projects.json` yet: `claude-project init --apply`, `claude-type init --apply` |
 | `claude-paseo: the Paseo daemon isn't running` | `paseo daemon start`, from a clean login shell |
 | Paseo lists `ad-hoc--*.git` projects | T3's `.git` pointer files: `claude-area --dir DIR none` takes one out |
 | Old request folders are slow to read | the synced folder keeps them online-only: keep the work root on this device |

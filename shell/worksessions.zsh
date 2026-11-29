@@ -127,7 +127,7 @@ claude-new() {
   setopt local_options no_nomatch
 
   local name="" ticket="" canon="" dir slug started audit=1 ttype="" prompt="" fresh=0
-  local goal="" done_when="" project="" open
+  local goal="" done_when="" project="" front="" open
   local -a paths=()
 
   while [[ "$1" == -* ]]; do
@@ -140,7 +140,7 @@ claude-new() {
       --new) fresh=1; shift ;;
       -T|--type)     ttype="$2";       shift 2 ;;
       -A|--project)  project="$2";     shift 2 ;;
-      -F|--front)    print -u2 -- "claude-new: -F is gone: a request has a project only (-A, see claude-project)"; return 1 ;;
+      -F|--front)    front="$2";       shift 2 ;;
       -g|--goal)     goal="$2";       shift 2 ;;
       --done)        done_when="$2";   shift 2 ;;
       --path)
@@ -166,13 +166,14 @@ print("{:<14} {:<16} {:<9}".format(d.get("ticket") or "-",
         done
         return 0 ;;
       -h|--help)
-        print -r -- 'claude-new [-n] [-t TICKET] [-T TYPE] [-A PROJECT] [-g GOAL] [--done TEXT] [--path DIR]... [--prompt TEXT] [name]'
+        print -r -- 'claude-new [-n] [-t TICKET] [-A PROJECT] [-F TYPE] [-T TASK TYPE] [-g GOAL] [--done TEXT] [--path DIR]... [--prompt TEXT] [name]'
         print -r -- '    create a YYYY/MM/DD/HH-mm-ss_slug folder, then open it with CWS_OPEN_CMD'
         print -r -- "    (now: ${$(_cws_open_cmd):-nothing, the folder path is printed})"
         print -r -- '    --prompt TEXT is the first prompt, e.g. --prompt /weekly-review: {prompt} in CWS_OPEN_CMD'
         print -r -- "    TICKET is optional: PREFIX-123 (e.g. $CWS_TICKET_EXAMPLE); asked on a terminal, Enter for none (Other)"
-        print -r -- '    -A / --project SLUG: its project (claude-project lists them); chosen for you if omitted'
-        print -r -- '    -T / --type records a task type; never asked'
+        print -r -- '    -A / --project NAME and -F / --front TYPE: its project and type, the T3 heading'
+        print -r -- '    project/type (claude-project and claude-type list them); chosen for you if omitted'
+        print -r -- '    -T / --type records a task type for the weekly review; never asked'
         print -r -- '    -g / --goal is what the session should deliver (default: the name), --done how you will know'
         print -r -- '    --path DIR (repeatable): a folder or repo outside the request that is part of the work'
         print -r -- '    -n / --no-audit keeps the session out of claude-audit and the weekly review'
@@ -289,11 +290,12 @@ json.dump({
   print -r -- "→ $ticket  ${ttype:+[$ttype]  }${dir#$CLAUDE_WORK_ROOT/}${${audit:#1}:+  (no-audit)}"
   cd "$dir" || return 1
 
-  # Its project: -A, else chosen by claude-project (which also tells the app, CWS_PLACE_CMD).
-  # Never fatal: without claude-project or a project list, the request has none.
+  # Its project and type: -A and -F, else chosen by claude-project (which also tells the app,
+  # CWS_PLACE_CMD). Never fatal: without claude-project or a project list, the request has none.
   if command -v claude-project >/dev/null 2>&1; then
     local -a hint=()
-    [[ -n "$project" ]] && hint=(--project "$project")
+    [[ -n "$project" ]] && hint+=(--project "$project")
+    [[ -n "$front" ]] && hint+=(--type "$front")
     claude-project pick --dir "$dir" "${hint[@]}" || true
     project="$(WS_DIR="$dir" "$CWS_PYTHON" -c 'import json,os
 try: print(json.load(open(os.path.join(os.environ["WS_DIR"], ".session.json"))).get("project") or "")

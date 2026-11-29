@@ -39,7 +39,7 @@ just as well — re-run `install.sh` afterwards so `CLAUDE.md` catches up.
 | `CWS_PICK_TIMEOUT` | `30` | seconds `claude-project pick` waits for the model; after that, the fallback project |
 | `CWS_APP` | — | `t3` or `paseo`: presets the three templates below; see [below](#the-app) |
 | `CWS_OPEN_CMD` | the app's | how `claude-new` opens a request |
-| `CWS_PLACE_CMD` | the app's | how a request is put under its project's heading in the app |
+| `CWS_PLACE_CMD` | the app's | how a request is put under its heading (project/type) in the app |
 | `CWS_RESUME_CMD` | the app's | how `claude-search` opens a past session |
 | `CWS_T3_BIN` | `t3` on PATH, else `~/.t3/bin/t3` | T3 Code's command, for `claude-t3-sync` and `claude-area` |
 | `CWS_T3_PROVIDER`, `CWS_T3_MODEL` | the thread you used last in T3 | the provider instance id (T3's `providerInstances`, e.g. `claudeAgent`) and model of a thread `claude-t3-sync` starts in a project with no default model; T3 refuses one without them. Used only when both are set |
@@ -61,7 +61,7 @@ Nothing in the commands knows an app. Three templates connect them to one:
 | key | runs | placeholders |
 |---|---|---|
 | `CWS_OPEN_CMD` | `claude-new`, to open a new request | `{dir}` `{title}` `{prompt}` `{project}` |
-| `CWS_PLACE_CMD` | `claude-project set` / `pick`, to put it under its project's heading | `{dir}` `{project}` `{title}` |
+| `CWS_PLACE_CMD` | `claude-project` / `claude-type` `set` and `pick`, to put it under its heading | `{dir}` `{project}` `{type}` `{title}` |
 | `CWS_RESUME_CMD` | `claude-search`, to open a session you picked | `{session}` `{dir}` |
 
 Each placeholder is replaced by its value, shell-quoted, so it stays one argument whatever it

@@ -96,7 +96,7 @@ CONFIG_DIRS = CLAUDE_HOMES   # the name the other tools use
 # resumes in the terminal.
 APP_PRESETS = {
     "t3": {"CWS_OPEN_CMD": "claude-t3-sync --open {dir} --prompt {prompt}",
-           "CWS_PLACE_CMD": "claude-area --dir {dir} {project}",
+           "CWS_PLACE_CMD": "claude-area --dir {dir} {project} {type}",
            "CWS_RESUME_CMD": "claude-t3-sync --thread {session} --fallback {dir}"},
     "paseo": {"CWS_OPEN_CMD": "claude-paseo --open {dir} --prompt {prompt}",
               "CWS_PLACE_CMD": "claude-paseo --place {dir}",
@@ -155,14 +155,15 @@ def llm(prompt, timeout=120, model="haiku", conf=None):
     return r.stdout
 
 
-# ------------------------------------------------------------------ projects
-# A request belongs to one project, from the list in _config/projects.json (claude-project
-# changes it; everything else only reads it):
-#   {"version": 1, "fallback": "unsorted",
+# ------------------------------------------------------------------ projects and types
+# A request belongs to one project and has one type, each from a list in _config/projects.json
+# (claude-project and claude-type change it; everything else only reads it):
+#   {"version": 1, "fallback": "ad-hoc", "type_fallback": "investigation",
 #    "projects": [{"slug": "contact360", "title": "Contact360", "aliases": [], "active": true,
-#                  "section": ""}, ...]}
-# An alias is an old value that still means the project: a merged project's slug, or
-# "ad-hoc/<type>" for a request placed under ad-hoc and a request type before 4.0.
+#                  "section": ""}, ...],
+#    "types": [{"slug": "data", "title": "Data", "aliases": [], "active": true}, ...]}
+# .session.json keeps them as "project" and "front" (the type's key since before 4.0).
+# An alias is an old value that still means the entry: a merged one's slug.
 # "section" (Projects | Issues | Support & requests) puts its work in that part of the weekly
 # report; empty means the report decides from the ticket.
 
@@ -176,19 +177,23 @@ def load_projects(root=None):
         with open(projects_path(root), encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
-        return {"version": 1, "fallback": "", "projects": []}
+        return {"version": 1, "fallback": "", "projects": [], "types": [], "type_fallback": ""}
     if not isinstance(d, dict) or not isinstance(d.get("projects"), list):
-        return {"version": 1, "fallback": "", "projects": []}
+        return {"version": 1, "fallback": "", "projects": [], "types": [], "type_fallback": ""}
     d.setdefault("fallback", "")
+    if not isinstance(d.get("types"), list):
+        d["types"] = []
+    d.setdefault("type_fallback", "")
     return d
 
 
-def project_index(reg=None):
-    """Every name a project answers to (slug, aliases), lower-cased, mapped to its entry."""
+def project_index(reg=None, kind="projects"):
+    """Every name a project (kind="types": a type) answers to (slug, aliases), lower-cased,
+    mapped to its entry."""
     reg = load_projects() if reg is None else reg
     out = {}
-    # retired ones first, so a merged project's slug resolves to where it was merged into
-    for p in sorted(reg["projects"], key=lambda p: bool(p.get("active", True))):
+    # retired ones first, so a merged entry's slug resolves to where it was merged into
+    for p in sorted(reg.get(kind) or [], key=lambda p: bool(p.get("active", True))):
         for name in [p.get("slug")] + list(p.get("aliases") or []):
             if name:
                 out[name.lower()] = p
@@ -202,9 +207,16 @@ def project_of(meta, reg=None):
         return None
     index = project_index(reg)
     value = str(meta["project"]).lower()
-    if value == "ad-hoc":
+    if value == "ad-hoc" and value not in index:
         return index.get("ad-hoc/" + str(meta.get("front") or "").lower())
     return index.get(value)
+
+
+def type_of(meta, reg=None):
+    """The type entry a request's .session.json points at ("front"), or None."""
+    if not isinstance(meta, dict) or not meta.get("front"):
+        return None
+    return project_index(reg, "types").get(str(meta["front"]).lower())
 
 
 def kickoff_prompt(path, d=None):
@@ -216,10 +228,11 @@ def kickoff_prompt(path, d=None):
                 d = json.load(fh)
         except (OSError, ValueError):
             d = {}
-    p = project_of(d)
+    p, t = project_of(d), type_of(d)
     head = " · ".join(x for x in ("Ticket: " + (d.get("ticket") or "?"),
                                   "Project: " + p["title"] if p else "",
-                                  "Type: " + d["task_type"] if d.get("task_type") else "") if x)
+                                  "Type: " + t["title"] if t else "",
+                                  "Task type: " + d["task_type"] if d.get("task_type") else "") if x)
     lines = ["New request opened by claude-new.", head,
              "Goal: " + (d.get("goal") or d.get("name") or os.path.basename(path).split("_", 1)[-1])]
     if (d.get("done_when") or "").strip():
@@ -314,7 +327,8 @@ def session_meta(cwd):
     """Jira ticket and task type recorded by `claude-new` in the session folder; `found` says
     whether it has a .session.json at all. A `profile` key in older files is ignored."""
     if not cwd:
-        return {"found": False, "ticket": "", "task_type": "", "session_types": {}, "audit": True, "project": ""}
+        return {"found": False, "ticket": "", "task_type": "", "session_types": {}, "audit": True, "project": "",
+                "type": ""}
     if cwd not in _meta_cache:
         found = {}
         meta = os.path.join(cwd, ".session.json")
@@ -332,6 +346,8 @@ def session_meta(cwd):
                             "session_types": found.get("session_types") or {},
                             # its project's slug, resolved through aliases ("" for none)
                             "project": (project_of(found) or {}).get("slug", ""),
+                            # its type's slug ("front"), the second half of its heading
+                            "type": (type_of(found) or {}).get("slug", ""),
                             # `claude-new -n` sessions stay out of the audit and the review.
                             "audit": found.get("audit") is not False}
     return _meta_cache[cwd]

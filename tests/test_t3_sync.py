@@ -400,7 +400,7 @@ def test_open_starts_a_kickoff_thread_when_the_request_has_none(t3, sync, monkey
     real = os.path.realpath(str(d))
     log = "\n".join(t3.calls())
     start = log[log.index("thread start"):]
-    assert start.startswith("thread start {} New request opened by claude-new.\nTicket: BS-1 · Type: data quality\n"
+    assert start.startswith("thread start {} New request opened by claude-new.\nTicket: BS-1 · Task type: data quality\n"
                             "Goal: the MD file\nDone when: sent\nRead .session.json. If the goal".format(real))
     assert start.endswith("--title BS-1 · Ben")
     assert not any(c.startswith("app ") for c in t3.calls())

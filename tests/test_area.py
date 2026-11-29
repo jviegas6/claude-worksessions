@@ -8,11 +8,13 @@ import pytest
 
 from conftest import load_script
 
-PROJECTS = {"version": 1, "fallback": "unsorted", "projects": [
+PROJECTS = {"version": 1, "fallback": "ad-hoc", "type_fallback": "investigation", "projects": [
     {"slug": "contact360", "title": "Contact360", "aliases": [], "active": True, "section": ""},
-    {"slug": "adhoc-data", "title": "Ad hoc Data", "aliases": ["ad-hoc/data"], "active": True, "section": "Issues"},
+    {"slug": "ad-hoc", "title": "Ad hoc", "aliases": [], "active": True, "section": ""},
     {"slug": "old", "title": "Old one", "aliases": [], "active": False, "section": ""},
-    {"slug": "unsorted", "title": "Unsorted", "aliases": [], "active": True, "section": ""},
+], "types": [
+    {"slug": "data", "title": "Data", "aliases": [], "active": True},
+    {"slug": "investigation", "title": "Investigation", "aliases": [], "active": True},
 ]}
 
 
@@ -49,11 +51,13 @@ def test_a_project_is_one_heading(home, area):
     assert remote(a) == remote(b) == "https://sessions.invalid/sessions/contact360.git"
 
 
-def test_a_former_ad_hoc_type_keeps_its_heading(home, area):
+def test_project_and_type_make_the_heading(home, area):
     a = request(home)
-    assert area.place(str(a), "adhoc-data") == "ad-hoc/data"
+    assert area.place(str(a), "ad-hoc", "data") == "ad-hoc/data"          # the same as before 4.0
     assert remote(a) == "https://sessions.invalid/ad-hoc/data.git"
-    assert area.place(str(request(home, "10-05-00_b")), "ad-hoc/data") == "ad-hoc/data"   # by its alias
+    assert area.place(str(request(home, "10-05-00_b")), "contact360", "DATA") == "contact360/data"
+    with pytest.raises(SystemExit, match="no type 'nope'"):
+        area.place(str(a), "contact360", "nope")
 
 
 def test_only_the_pointer_changes(home, area, capsys):
@@ -62,7 +66,7 @@ def test_only_the_pointer_changes(home, area, capsys):
     before = (d / ".session.json").read_text()
     area.main(["--dir", str(d), "contact360"])
     assert "T3 heading: sessions/contact360" in capsys.readouterr().out
-    area.main(["--dir", str(d), "adhoc-data"])
+    area.main(["--dir", str(d), "ad-hoc", "data"])
     assert remote(d).endswith("/ad-hoc/data.git")
     assert (d / "work.txt").read_text() == "keep" and not (d / ".git.tmp").exists()
     assert (d / ".session.json").read_text() == before     # claude-project owns .session.json
@@ -129,7 +133,7 @@ def test_subfolder_finds_its_request(home, area):
 def test_gc(home, area, capsys):
     area.main(["--gc"])
     assert "Nothing stored" in capsys.readouterr().out
-    area.place(str(request(home)), "adhoc-data")
+    area.place(str(request(home)), "ad-hoc", "data")
     area.main(["--gc"])
     assert "ad-hoc/data" in capsys.readouterr().out
 
@@ -152,23 +156,28 @@ def test_first_use_adds_a_hidden_anchor_once_titled_by_the_project(home, area):
     assert remote(folder).endswith("/sessions/contact360.git")
 
 
-def test_anchors_covers_every_active_project(home, area):
+def test_first_use_of_a_type_heading_is_titled_project_slash_type(home, area):
+    area.place(str(request(home)), "contact360", "data")
+    assert "--title Contact360 / Data" in (home / "t3.log").read_text()
+
+
+def test_anchors_covers_every_heading_in_use(home, area):
+    area.ensure_gitdir("ad-hoc/data")
+    area.ensure_gitdir("contact360/investigation")
     (home / "t3-fail").write_text("ProjectAlreadyExistsError")
     area.main(["--anchors"])
-    calls = (home / "t3.log").read_text()
-    assert len(calls.splitlines()) == 3                     # the retired one gets none
-    assert "--title Ad hoc Data" in calls and "Old one" not in calls
+    assert len((home / "t3.log").read_text().splitlines()) == 2
     assert os.path.exists(os.path.join(area.store(), "anchors", "ad-hoc--data", ".t3-added"))
 
 
 def test_t3_failure_does_not_stop_it_and_is_retried(home, area, capsys):
     (home / "t3-fail").write_text("server down")
     d = request(home)
-    area.place(str(d), "adhoc-data")
+    area.place(str(d), "ad-hoc", "data")
     assert remote(d).endswith("/ad-hoc/data.git")
     assert "no T3 heading yet: server down" in capsys.readouterr().err
     (home / "t3-fail").unlink()
-    area.place(str(d), "adhoc-data")
+    area.place(str(d), "ad-hoc", "data")
     assert len((home / "t3.log").read_text().splitlines()) == 2
 
 

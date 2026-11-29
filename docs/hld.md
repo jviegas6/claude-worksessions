@@ -19,8 +19,8 @@ needs maintaining by hand, and nothing in it is tied to one app or one model pro
 
 | # | Goal |
 |---|---|
-| G1 | One folder per request (`YYYY/MM/DD/HH-mm-ss_slug/`) with its ticket and project, so every piece of work is findable and attributable. |
-| G2 | One label per request, the project, from a list that can grow but only through checks that keep it free of near-copies and junk. |
+| G1 | One folder per request (`YYYY/MM/DD/HH-mm-ss_slug/`) with its ticket, project and type, so every piece of work is findable and attributable. |
+| G2 | A project and a type per request, the T3 heading `project/type`, each from a list that can grow but only through checks that keep it free of near-copies and junk. |
 | G3 | An audit of time worked per day, week and month, per ticket and project, derived from the transcripts, with no timers. |
 | G4 | Search across every past session, opening the one you pick in the app you use. |
 | G5 | Weekly tracker and report filled from sessions plus Teams, calendar, mail and Jira, with human decisions remembered in a ledger. |
@@ -61,7 +61,7 @@ flowchart LR
 | Layer | Components | Responsibility |
 |---|---|---|
 | **Entry** | `claude-new` | create a request folder, give it a project, open it in the app |
-| **Metadata** | `.session.json`, `claude-project`, `_config/projects.json` | what a request is: ticket, project, goal, audit flag |
+| **Metadata** | `.session.json`, `claude-project`, `claude-type`, `_config/projects.json` | what a request is: ticket, project, type, goal, audit flag |
 | **Core** | `claude-audit` (also the library) | config, app templates, the model command, the project registry, transcripts, the ledger |
 | **Derived data** | `claude-audit`, `claude-search`, `claude-sessions`, `claude-retro` | read-only views over transcripts and folders |
 | **Decisions** | weekly-review skill, `claude-audit --propose/--apply`, ledger | human decisions recorded once and reused |
@@ -138,7 +138,7 @@ sequenceDiagram
 | D1 | A dated folder per request | one folder per ticket; free-form | transcripts record the folder a session ran in, and the audit attributes through it; most work has no ticket |
 | D2 | Metadata in a small `.session.json` next to the work | a central database | travels with the folder, readable by every tool and by the agent |
 | D3 | Time derived from transcript timestamps, gaps capped | timers | no discipline required |
-| D4 | One label, the project, from a guarded list; the model may only choose, never add | free text; task type + request type + project (before 4.0) | four overlapping labels created friction; a closed list with checks keeps headings meaningful |
+| D4 | Two labels, project and type, from guarded lists; the model may only choose, never add, and nothing is asked | free text; project only (the first 4.0 build); asked at every start (before 4.0) | the questions created friction, not the labels; `project/type` is how the user reads the sidebar; closed lists with checks keep headings meaningful |
 | D5 | No app or provider in the core: three app templates, one model command | code per app; Claude-only calls | switching T3 → Paseo, or Claude → another provider, is config |
 | D6 | Adapters keep their own state outside the synced work root | in the work root | app state is per machine; the work root stays app-neutral |
 | D7 | Standard-library Python, scripts loading scripts | a package with dependencies | install is a symlink; runs on the system Python |

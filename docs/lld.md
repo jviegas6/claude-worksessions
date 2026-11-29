@@ -210,7 +210,7 @@ On sourcing: loads the config (§2.2); sets `CWS_PYTHON` (`/usr/bin/python3`, el
 | `--prompt TEXT` | `{prompt}` in `CWS_OPEN_CMD` |
 | `--new` | no offer to continue in a recent folder on the ticket |
 | `-l/--list` | 15 newest request folders with `ticket type no-audit` |
-| `-F/--front` | refused: request types are gone |
+| `-F/--front T` | type, passed to `claude-project pick --type` |
 
 A first word shaped like a ticket (`^[A-Z][A-Z0-9]+-[0-9]+$`) is the ticket when `-t` is absent.
 The rest is the name (asked when empty). On a terminal with no ticket it asks once; blank is
@@ -221,7 +221,7 @@ The rest is the name (asked when empty). On a terminal with no ticket it asks on
 → `-`, runs collapsed, trimmed, cut to 60, `session` if empty. An existing name gets `-2`, `-3`, …
 
 **After writing `.session.json`** (§5.1): prints `→ <ticket> [<type>] <relpath>`, `cd`s in, runs
-`claude-project pick --dir <folder> [--project P]` when `claude-project` is on PATH (failure
+`claude-project pick --dir <folder> [--project P] [--type T]` when `claude-project` is on PATH (failure
 ignored), reads the project it wrote, then runs `CWS_OPEN_CMD` (`_cws_open_cmd`: the config's,
 else the `CWS_APP` preset; empty → prints the folder path). `_cws_run_template` replaces
 `{dir} {title} {prompt} {project}` with `${(q)…}`-quoted values and `eval`s the result, so each
@@ -239,8 +239,8 @@ only. `ended_at` is never written: nothing waits for the app.
 | `name`, `slug` | `claude-new` | |
 | `profile` | `claude-new` before 3.1 | ignored since 3.1 (the app picks the login) |
 | `ticket` | `claude-new` | `PREFIX-123` or `Other` |
-| `project` | `claude-project` | a slug, resolved through aliases (`CA.project_of`); `ad-hoc` (before 4.0) resolves through `ad-hoc/<front>` |
-| `front` | `claude-area` before 4.0 | read only to resolve an old `ad-hoc` request; `claude-project set` removes it |
+| `project` | `claude-project` | a project slug, resolved through aliases (`CA.project_of`) |
+| `front` | `claude-type` (`claude-area` before 4.0) | the type's slug, resolved through aliases (`CA.type_of`) |
 | `task_type`, `session_types` | `claude-new -T`; `claude-type` before 4.0 | the audit's `task_type` column; `session_types` wins |
 | `goal`, `done_when` | `claude-new` | the kickoff prompt |
 | `paths` | `claude-new --path` | folders outside the request that are part of the work |
@@ -476,11 +476,15 @@ resume.
 
 ## 9. claude-project
 
-**Registry** (`CA.load_projects`): `_config/projects.json`, `{version, fallback, projects: [{slug,
-title, aliases, active, section, merged_into?}]}`; a missing or malformed file reads as an empty
-list. `CA.project_index` maps every slug and alias (lower-cased) to its entry, retired entries
-first so a merged slug resolves to the project it went into. `CA.project_of(meta)` resolves a
-`.session.json`; `ad-hoc` resolves through `ad-hoc/<front>`.
+**Registry** (`CA.load_projects`): `_config/projects.json`, `{version, fallback, type_fallback,
+projects: [{slug, title, aliases, active, section, merged_into?}], types: [{slug, title, aliases,
+active, merged_into?}]}`; a missing or malformed file (or list) reads as empty.
+`CA.project_index(reg, kind)` maps every slug and alias (lower-cased) of `projects` or `types` to
+its entry, retired entries first so a merged slug resolves to the one it went into.
+`CA.project_of(meta)` resolves `project`, `CA.type_of(meta)` resolves `front`. One script serves
+both lists: `claude-type` runs `claude-project`'s `main` with `kind=TYPE` (the list key, fallback
+key, `.session.json` field, cap and command name). `lookup` also accepts a title in its `normal`
+form.
 
 **Checks on `add`**: `TITLE_RE` = `^[A-Za-z][A-Za-z0-9 &/\-]{2,39}$`; `slugify` (the "ad hoc"
 spellings → `adhoc`, non-alphanumerics → `-`, cut to 40) must not be in the index; `near`
@@ -488,15 +492,18 @@ compares `normal` forms (lower-case, "ad hoc" → `adhoc`, non-alphanumerics dro
 dropped when longer than 3) of every title, slug and alias: equal, or `SequenceMatcher` ratio
 ≥ 0.85 when longer than 4, stops unless `--force`; active count < `CWS_PROJECTS_MAX`.
 
-**set** writes `project`, drops `front`, records the ticket's project in
+**set** writes `project` (or `front`), records the ticket's `{project, type}` in
 `~/.local/share/claude-worksessions/ticket-projects.json` (local: reading every `.session.json`
-through a synced folder is slow), and runs `CWS_PLACE_CMD` with `{dir} {project} {title}`; a
-non-zero exit is reported on stderr.
+through a synced folder is slow; an older plain-slug entry reads as the project), and runs
+`CWS_PLACE_CMD` with `{dir} {project} {type} {title}` when the request has a project; a non-zero
+exit is reported on stderr.
 
-**pick**: no list → nothing. Otherwise `--project`, else the ticket's last active project, else
-`from_model`: `CA.llm` with the active projects (fallback excluded) as `slug: title` lines and the
-request's name, goal and ticket; the first word of the answer that is an active slug wins; any
-failure is no answer. No answer → the fallback, with a hint to `add`. Never raises.
+**pick**: no project list → nothing. For each of project and type: the hint, else the ticket's
+last active one, else `from_model`: one `CA.llm` call with the active projects and types
+(fallbacks excluded) as `slug: title` lines and the request's name, goal and ticket; the first
+word of the answer that is an active project slug, and the first that is an active type slug,
+win; any failure is no answer. No answer → that list's fallback, with a hint to `add`. Never
+raises.
 
 **merge / backfill** go through `apply_moves`, which logs each folder's old `project` and `front` to
 `_audit/projects/` before writing; `undo` writes them back. `merge` also turns FROM inactive with
@@ -541,11 +548,11 @@ prompt-caused verdicts count; `per_100_prompts` = caused / prompts × 100.
 
 **T3 Code** (`claude-t3-sync`, `claude-area`). `claude-t3-sync` is unchanged apart from the kickoff
 (now `CA.kickoff_prompt`) and titles (`CA.thread_title`: `TICKET · name`). `claude-area --dir D
-SLUG`: `group_of(project)` is its alias `ad-hoc/<type>` when it has one (so pre-4.0 headings keep
-their git dir), else `sessions/<slug>`; `ensure_gitdir` makes `<CWS_AREAS_DIR>/<group with / →
+SLUG [TYPE]`: `group_of(project, type)` is `<project>/<type>` (`ad-hoc/<type>` is the pre-4.0
+heading, the same git dir), or `sessions/<project>` without a type; `ensure_gitdir` makes `<CWS_AREAS_DIR>/<group with / →
 -->.git` (bare-initialised, `core.bare false`, remote `https://sessions.invalid/<group>.git`, an
 `info/exclude` of noisy files); `ensure_anchor` adds an empty project under
-`<CWS_AREAS_DIR>/anchors/` to T3 once, titled by the project, so the heading shows with a single
+`<CWS_AREAS_DIR>/anchors/` to T3 once, titled `Project / Type`, so the heading shows with a single
 request; the request's `.git` becomes `gitdir: <that dir>` (written atomically). A real `.git`
 directory or a pointer elsewhere is refused. It never writes `.session.json`.
 
@@ -666,7 +673,7 @@ the branch; merging releases.
 | File | Covers |
 |---|---|
 | `test_audit_core.py`, `test_audit_report.py` | config, app templates, the model command, transcripts, attribution, worked time, activity, ledger, subjects, links, tasks, every view, CSV, clipboard, propose/apply, reconcile, the weekly report |
-| `test_project.py` | the list, every check on `add`, rename, retire, set, pick (hint, ticket, model, fallback), merge, backfill, undo, old ad-hoc aliases |
+| `test_project.py` | both lists, every check on `add`, rename, retire, set, pick (hint, ticket, model, fallback, for project and type), merge, backfill, undo, names by title |
 | `test_area.py`, `test_t3_sync.py` | the T3 adapter: headings, pointers, anchors; the sync, open, threads, kickoff |
 | `test_paseo.py` | the Paseo adapter against a fake `paseo` |
 | `test_sessions.py` | rows, moves, tail reading, request folders, JSON |

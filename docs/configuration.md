@@ -116,7 +116,13 @@ that the audit will lose older sessions.
 ## context.md — standing context
 
 Copied into the work root's `CLAUDE.md` by `install.sh`, so every session in the work
-root knows it without being told. It is inlined rather than imported: Claude Code does
+root knows it without being told; the same text goes to `AGENTS.md` beside it. Codex and
+GitHub Copilot read `AGENTS.md` only from a folder's git root down, and a request folder's `.git`
+pointer makes it its own root, so `install.sh` also writes a personal instructions file for each
+when the tool is installed: `~/.codex/AGENTS.md`, a pointer to the work root's `AGENTS.md`, and
+`~/.copilot/copilot-instructions.md`, the rules themselves (Copilot asks before reading outside
+the request folder). Both say they apply only inside the work root. A file there without the
+`claude-worksessions` marker line is yours and is left alone. It is inlined rather than imported: Claude Code does
 not expand an `@import` in a parent `CLAUDE.md` for a session running in a sub-folder,
 and every session runs several folders down. Put the stable facts Claude would
 otherwise rediscover: tenants, subscription ids, workspaces, storage accounts, repo

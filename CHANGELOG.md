@@ -36,6 +36,11 @@ with `CWS_CLAUDE_HOMES`; drop `CWS_AFTER_NEW_CMD`. `CWS_OPEN="t3"` keeps working
   Paseo's CLI can't move a workspace, so `--place` says so instead.
 - **Any model.** Every model call (project pick, `claude-search --ai`, `claude-retro`) runs
   `CWS_LLM_CMD`, prompt on stdin, answer on stdout; unset, it is `claude -p`.
+- **Codex and GitHub Copilot get the same rules.** `install.sh` writes the work root's rules to
+  `AGENTS.md` too, and, since those tools stop at a request folder's git root, a personal
+  instructions file for each: `~/.codex/AGENTS.md` (a pointer) and
+  `~/.copilot/copilot-instructions.md` (the rules), both limited to the work root and never
+  overwriting a file of yours.
 - **One Claude config dir by default.** `CWS_PROFILES` is gone; `CWS_CLAUDE_HOMES` (default
   `~/.claude`) lists where transcripts are read.
 

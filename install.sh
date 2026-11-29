@@ -470,7 +470,37 @@ local app_rules="" app_name="${${CWS_APP:-${CWS_OPEN:-}}:l}"
 if [[ -f "$CWS_WORK_ROOT/_config/app.md" ]]; then app_rules="$(<"$CWS_WORK_ROOT/_config/app.md")"$'\n\n'
 elif [[ -n "$app_name" && -f "$REPO/config/apps/$app_name.md" ]]; then app_rules="$(<"$REPO/config/apps/$app_name.md")"$'\n\n'
 fi
-APP_RULES="$app_rules" CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/CLAUDE.md"
+# The same rules as AGENTS.md, which Codex and GitHub Copilot read (Claude Code reads CLAUDE.md)
+for f in CLAUDE.md AGENTS.md; do
+  APP_RULES="$app_rules" CONTEXT="$(<"$CWS_WORK_ROOT/_config/context.md")" render "$REPO/templates/CLAUDE.md.tmpl" "$CWS_WORK_ROOT/$f"
+done
+# Codex and Copilot read AGENTS.md only from a folder's git root down, and a request folder's
+# .git pointer makes it its own root, so the work root's file is out of their sight. Each gets a
+# personal instructions file instead: Codex a pointer (it reads the file itself), Copilot the rules
+# themselves (it may not read outside the request folder without asking). Ours only: a file that
+# doesn't start with the marker line is left alone.
+local marker="<!-- written by claude-worksessions install.sh; edits are replaced on the next install -->"
+owned_write() {
+  local dst="$1" body="$2" tmp
+  [[ -d "${dst:h}" ]] || return 0                    # the tool isn't installed
+  if [[ -f "$dst" && "$(head -n1 "$dst")" != "$marker" ]]; then
+    warn "$dst is yours (no claude-worksessions marker): left alone; the work root's rules don't reach it"
+    return 0
+  fi
+  tmp="$(mktemp)"; print -r -- "$body" > "$tmp"
+  if [[ -f "$dst" ]] && cmp -s "$tmp" "$dst"; then say "unchanged $dst"; rm -f "$tmp"; return 0; fi
+  if (( DRY )); then print -r -- "    [dry-run] write $dst"; rm -f "$tmp"; else mv "$tmp" "$dst"; say "wrote $dst"; fi
+}
+local guard="When the working directory is inside \`$CWS_WORK_ROOT\`, that folder is the user's work root and its rules apply"
+owned_write "$HOME/.codex/AGENTS.md" "$marker
+# Work sessions
+
+$guard: read \`$CWS_WORK_ROOT/AGENTS.md\` before doing anything else, and follow it. Outside that
+folder, ignore this file."
+(( DRY )) && [[ ! -f "$CWS_WORK_ROOT/AGENTS.md" ]] || owned_write "$HOME/.copilot/copilot-instructions.md" "$marker
+$guard: the rules below. Outside that folder, ignore this file.
+
+$(<"$CWS_WORK_ROOT/AGENTS.md")"
 
 # --- 4. Claude config dirs ----------------------------------------------------------------
 # Each dir in CWS_CLAUDE_HOMES keeps its transcripts long; hooks older releases added come out.

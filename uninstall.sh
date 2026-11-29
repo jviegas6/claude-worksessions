@@ -89,4 +89,7 @@ if command -v claude >/dev/null 2>&1; then
 fi
 L="$HOME/.config/claude-worksessions/config.env"
 [[ -L "$L" ]] && rm "$L" && say "removed $L (the config file itself is kept)"
+for f in "$HOME/.codex/AGENTS.md" "$HOME/.copilot/copilot-instructions.md"; do
+  [[ -f "$f" && "$(head -n1 "$f")" == "<!-- written by claude-worksessions install.sh"* ]] && rm "$f" && say "removed $f"
+done
 say "~/.config/yazi was left in place."
